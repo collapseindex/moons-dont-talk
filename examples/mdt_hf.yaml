@@ -1,0 +1,35 @@
+# Live Hugging Face Trainer job (tiny random GPT-2, offline).
+#   python examples/make_data.py
+#   mdt gate -c examples/mdt_hf.yaml
+version: 1
+
+train:
+  command: "{python} hf_train.py --train data/train.jsonl --output-dir runs/hf --steps 500 --lr 5e-4"
+  max_steps: 500
+  per_device_batch_size: 8
+  grad_accum: 1
+  num_devices: 1
+  checkpoint_every: 100
+  eval_every: 100
+  learning_rate: 5.0e-4
+  max_seq_len: 32
+  output_dir: runs/hf
+
+data:
+  train: data/train.jsonl
+  val: data/val.jsonl
+  text_field: text
+  label_field: label
+
+canary:
+  steps: 12
+  checkpoint_every: 6
+  resume_steps: 4
+  timeout_s: 300
+
+requirements:
+  min_free_disk_gb: 1
+  max_hours: 1
+
+economics:
+  gpu_hourly_usd: 2.50

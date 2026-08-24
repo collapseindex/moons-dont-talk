@@ -196,6 +196,7 @@ CASES: list[Case] = [
     Case("unpinned_revision_required", "env-model-revision-pinned", "FAIL", _unpinned_required, needs_canary=False),
     Case("missing_train_file", "data-train-present", "FAIL", _missing_train, needs_canary=False),
     Case("nan_loss", "canary-finite-loss", "FAIL", _fault("nan_loss")),
+    Case("loss_collapse_to_zero", "canary-loss-collapse", "WARN", _fault("zero_loss")),
     Case("no_progress", "canary-progress", "FAIL", _fault("no_progress")),
     Case("trainer_crash", "canary-exit", "FAIL", _fault("crash")),
     Case("silent_trainer", "canary-telemetry", "FAIL", _fault("silent")),

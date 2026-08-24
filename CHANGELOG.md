@@ -18,5 +18,7 @@ First cut. Renamed from the Moonwatch PRD (docs/PRD_v0_moonwatch_original.md).
 - Receipts with data/config/code/env fingerprints; `verify` reports VALID,
   STALE, INVALID (with field-level config diff), or TAMPERED.
 - Pure-Python toy trainer as the reference protocol implementation.
-- Planted-defect corpus: 20 planted cases plus a clean control, all CPU.
-- Hugging Face Trainer adapter (experimental, not yet run against a live Trainer).
+- Planted-defect corpus: 21 planted cases plus a clean control, all CPU.
+- Hugging Face Trainer adapter, live-tested on a tiny offline GPT-2
+  (examples/hf_train.py). That test produced FINDINGS F-001 to F-003:
+  `canary-loss-collapse` check, numeric config coercion, loss/step alignment.

@@ -69,7 +69,7 @@ class MDTCallback(TrainerCallback):  # type: ignore[misc]
         self._d = TrainerDirectives.from_env()
         self._tele = TelemetryWriter(self._d.telemetry_path)
         self._t0: Optional[float] = None
-        self._last_loss: Optional[float] = None
+        self._pending: Optional[tuple[int, float]] = None
         self._resumed: Optional[int] = None
 
     def on_train_begin(self, args, state, control, **kwargs):
@@ -80,20 +80,33 @@ class MDTCallback(TrainerCallback):  # type: ignore[misc]
     def on_step_begin(self, args, state, control, **kwargs):
         self._t0 = time.perf_counter()
 
+    # Trainer fires on_step_end before it logs that step's loss, so the step
+    # event is held until on_log (logging_steps=1) delivers the loss, and
+    # flushed with no loss if the next step arrives first.
+    def _flush(self, loss: Optional[float]) -> None:
+        if self._pending is None:
+            return
+        step, dt = self._pending
+        self._pending = None
+        self._tele.step(step, loss, dt, None, _peak_mem_mb())
+
     def on_log(self, args, state, control, logs=None, **kwargs):
         if logs and "loss" in logs:
             try:
-                self._last_loss = float(logs["loss"])
+                loss = float(logs["loss"])
             except (TypeError, ValueError):
-                self._last_loss = float("nan")
+                loss = float("nan")
+            self._flush(loss)
 
     def on_step_end(self, args, state, control, **kwargs):
+        self._flush(None)
         dt = (time.perf_counter() - self._t0) if self._t0 is not None else 0.0
-        self._tele.step(state.global_step, self._last_loss, dt, None, _peak_mem_mb())
+        self._pending = (state.global_step, dt)
 
     def on_save(self, args, state, control, **kwargs):
         path = Path(args.output_dir) / f"checkpoint-{state.global_step}"
         self._tele.checkpoint(state.global_step, str(path))
 
     def on_train_end(self, args, state, control, **kwargs):
+        self._flush(None)
         self._tele.end("ok")

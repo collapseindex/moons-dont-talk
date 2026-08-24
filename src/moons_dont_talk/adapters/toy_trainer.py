@@ -27,7 +27,7 @@ FEATURE_DIM = 64
 DEFAULT_STEPS = 100
 DEFAULT_LR = 0.1
 DEFAULT_BATCH = 16
-FAULTS = ("none", "nan_loss", "no_progress", "bad_checkpoint", "slow_loader", "crash", "silent")
+FAULTS = ("none", "nan_loss", "zero_loss", "no_progress", "bad_checkpoint", "slow_loader", "crash", "silent")
 SLOW_LOADER_S = 0.08
 
 
@@ -172,6 +172,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             loss = float("nan")
         if not math.isfinite(loss):
             loss = float("nan")
+        if args.fault == "zero_loss" and step > 3:
+            # What an absurd learning rate did to a real AdamW+clipping run:
+            # saturation, loss pinned at zero, no NaN (FINDINGS.md F-001).
+            loss = 0.0
         tele.step(step, loss, time.perf_counter() - t0, loader_wait, None)
         if ckpt_every and step % ckpt_every == 0:
             path = ckpt_dir / f"step-{step}.json"

@@ -72,7 +72,7 @@ moons-dont-talk v0.1.0
   PASS  checkpoint-resume            resumed at step 21 and reached step 25
 [economics]
   PASS  econ-cost                    projected $0.00 (0.00 h x $2.5/h x 1 device(s))
-coverage: 29 checks, 25 applicable: 25 pass, 0 warn, 0 fail; 3 n/a, 1 unavailable
+coverage: 30 checks, 26 applicable: 26 pass, 0 warn, 0 fail; 3 n/a, 1 unavailable
 receipt: mdt_8261c5 -> .../runs/toy/mdt/20260824_072204_receipt_mdt_8261c5.json
 verdict: PASS: cleared to launch.
 ```
@@ -126,8 +126,9 @@ Use `moons_dont_talk.protocol.TrainerDirectives.from_env()` and
 `TelemetryWriter` and it is ten lines. The complete reference implementation is
 [src/moons_dont_talk/adapters/toy_trainer.py](src/moons_dont_talk/adapters/toy_trainer.py).
 
-Hugging Face `Trainer` (experimental; the adapter has not yet been run against a
-live Trainer in this release):
+Hugging Face `Trainer` (live-tested against a tiny offline GPT-2 on CPU; see
+`examples/hf_train.py` and `examples/mdt_hf.yaml`, `mdt gate -c examples/mdt_hf.yaml`
+runs it in about 40 seconds with no downloads):
 
 ```python
 from moons_dont_talk.adapters.hf import apply_directives, MDTCallback
@@ -173,6 +174,7 @@ All defaults live in one place: [src/moons_dont_talk/config.py](src/moons_dont_t
 | canary-telemetry | canary | no step events (trainer does not speak the protocol) |
 | canary-progress | canary | fewer steps than the canary target |
 | canary-finite-loss | canary | any NaN/inf loss |
+| canary-loss-collapse | canary | WARN when loss hits zero during the canary (saturation or leakage; see FINDINGS F-001) |
 | canary-loss-trend | canary | WARN when loss did not fall across the canary |
 | canary-step-time | canary | WARN when step-time CV exceeds `step_time_cv_warn` (n/a below 50 ms/step) |
 | canary-loader-wait | canary | WARN when data loading exceeds `loader_wait_warn_share` of step time |
@@ -201,11 +203,14 @@ hash of the installed Python distributions. The receipt's own hash is its ID.
 ## Validation
 
 `python -m pytest` runs the planted-defect corpus in
-[tests/corpus.py](tests/corpus.py): 20 jobs with exactly one thing wrong each,
+[tests/corpus.py](tests/corpus.py): 21 jobs with exactly one thing wrong each,
 plus a clean control. The suite reports **defect recall** (planted defects
 caught by the named check) and **false blocks** (FAIL or WARN on the clean
 control) separately, because "we catch everything" and "we block nothing good"
-are different claims. Current: recall 20/20, false blocks 0/1.
+are different claims. Current: recall 21/21, false blocks 0/1.
+
+What the tool got wrong and what changed because of it lives in
+[FINDINGS.md](FINDINGS.md). The first live Trainer test produced three entries.
 
 ## Security and privacy
 
@@ -217,7 +222,7 @@ are different claims. Current: recall 20/20, false blocks 0/1.
 
 ## Roadmap
 
-- Run the HF adapter against a live `Trainer` with a tiny model; add it to the corpus.
+- Add the live HF job to the automated corpus (today it is a manual example; ~40 s).
 - Tokenizer-aware sequence-length check when a tokenizer is configured.
 - Signed receipts and a receipt registry (the control plane; not in the OSS core).
 - Multi-device canary (reported as **not tested** today).

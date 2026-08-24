@@ -135,16 +135,39 @@ class ConfigError(ValueError):
     pass
 
 
+def _coerce(name: str, key: str, annotation: str, value: Any) -> Any:
+    """YAML 1.1 reads `1.0e9` as a string (it wants `1.0e+9`), and users
+    quote numbers. Numeric fields are coerced; anything that will not
+    coerce is a config error, never a crash inside a check."""
+    if value is None or isinstance(value, bool):
+        return value
+    if "float" in annotation:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{name}.{key} must be a number, got {value!r}") from None
+    if "int" in annotation:
+        try:
+            as_float = float(value)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{name}.{key} must be an integer, got {value!r}") from None
+        if as_float != int(as_float):
+            raise ConfigError(f"{name}.{key} must be an integer, got {value!r}")
+        return int(as_float)
+    return value
+
+
 def _build(cls, section: Any, name: str):
     if section is None:
         return cls()
     if not isinstance(section, dict):
         raise ConfigError(f"section {name!r} must be a mapping")
-    known = set(cls.__dataclass_fields__)
-    unknown = sorted(set(section) - known)
+    fields = cls.__dataclass_fields__
+    unknown = sorted(set(section) - set(fields))
     if unknown:
         raise ConfigError(f"section {name!r} has unknown keys: {unknown}")
-    return cls(**section)
+    coerced = {k: _coerce(name, k, str(fields[k].type), v) for k, v in section.items()}
+    return cls(**coerced)
 
 
 def load_config(path: str | Path) -> JobConfig:
