@@ -31,6 +31,9 @@ except ImportError:  # pragma: no cover
     TrainerCallback = object  # type: ignore
 
 MB = 1024 * 1024
+# Trainer logs `loss` rounded to four decimals; report that so the collapse
+# floor never pretends to see finer than the source can show (F-005).
+HF_LOSS_RESOLUTION = 1e-4
 
 
 def apply_directives(training_args: Any) -> Optional[str]:
@@ -88,7 +91,7 @@ class MDTCallback(TrainerCallback):  # type: ignore[misc]
             return
         step, dt = self._pending
         self._pending = None
-        self._tele.step(step, loss, dt, None, _peak_mem_mb())
+        self._tele.step(step, loss, dt, None, _peak_mem_mb(), loss_resolution=HF_LOSS_RESOLUTION)
 
     def on_log(self, args, state, control, logs=None, **kwargs):
         if logs and "loss" in logs:

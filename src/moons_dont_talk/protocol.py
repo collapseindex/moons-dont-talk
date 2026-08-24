@@ -16,7 +16,8 @@ Environment variables (mdt -> trainer):
 Events (trainer -> mdt), one JSON object per line:
     {"event": "start", "step": <int>, "resumed_from_step": <int|null>}
     {"event": "step", "step": <int>, "loss": <float>, "step_time_s": <float>,
-     "loader_wait_s": <float|null>, "mem_peak_mb": <float|null>}
+     "loader_wait_s": <float|null>, "mem_peak_mb": <float|null>,
+     "loss_resolution": <float, optional: smallest loss the trainer can report>}
     {"event": "checkpoint", "step": <int>, "path": <str>}
     {"event": "end", "status": "ok"|"error", "message": <str|null>}
 """
@@ -122,17 +123,19 @@ class TelemetryWriter:
         step_time_s: float,
         loader_wait_s: Optional[float] = None,
         mem_peak_mb: Optional[float] = None,
+        loss_resolution: Optional[float] = None,
     ) -> None:
-        self._emit(
-            {
-                "event": EVENT_STEP,
-                "step": step,
-                "loss": _jsonable_float(loss),
-                "step_time_s": step_time_s,
-                "loader_wait_s": loader_wait_s,
-                "mem_peak_mb": mem_peak_mb,
-            }
-        )
+        payload = {
+            "event": EVENT_STEP,
+            "step": step,
+            "loss": _jsonable_float(loss),
+            "step_time_s": step_time_s,
+            "loader_wait_s": loader_wait_s,
+            "mem_peak_mb": mem_peak_mb,
+        }
+        if loss_resolution is not None:
+            payload["loss_resolution"] = loss_resolution
+        self._emit(payload)
 
     def checkpoint(self, step: int, path: str) -> None:
         self._emit({"event": EVENT_CHECKPOINT, "step": step, "path": str(path)})

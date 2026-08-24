@@ -12,8 +12,11 @@ from ..findings import FAIL, NA, PASS, PHASE_CANARY, UNAVAILABLE, WARN, Finding
 from ..protocol import EVENT_CHECKPOINT, EVENT_END, EVENT_MALFORMED, EVENT_START, EVENT_STEP, parse_loss
 
 # A loss at or below this within a canary from a fresh start is treated as
-# collapse, not convergence. Finding F-001 in FINDINGS.md is why this exists.
-LOSS_COLLAPSE_FLOOR = 1e-6
+# collapse, not convergence (F-001). The floor is 1e-4 because HF Trainer
+# logs loss rounded to four decimals, so anything finer cannot be observed
+# through that adapter (F-005); a trainer that reports a "loss_resolution"
+# coarser than this raises the floor to match.
+LOSS_COLLAPSE_FLOOR = 1e-4
 
 
 @dataclass
@@ -130,11 +133,13 @@ def run_runtime_checks(cfg: JobConfig, run: CanaryRun, target_steps: int) -> lis
             out.append(Finding("canary-loss-trend", NA, "not evaluated: loss was non-finite", PHASE_CANARY))
         else:
             out.append(Finding("canary-finite-loss", PASS, f"all {len(reported)} losses finite (first {reported[0]:.4f}, last {reported[-1]:.4f})", PHASE_CANARY))
-            collapsed = [i for i, l in enumerate(reported) if l <= LOSS_COLLAPSE_FLOOR]
+            resolutions = [float(s.get("loss_resolution")) for s in run.steps if s.get("loss_resolution") is not None]
+            floor = max([LOSS_COLLAPSE_FLOOR] + resolutions)
+            collapsed = [i for i, l in enumerate(reported) if l <= floor]
             if collapsed:
-                out.append(Finding("canary-loss-collapse", WARN, f"loss reached {reported[collapsed[0]]:.2e} at reported step index {collapsed[0]}: a loss at zero this early usually means saturated weights (absurd learning rate) or label leakage, not learning", PHASE_CANARY, {"collapsed_steps": collapsed[:10]}))
+                out.append(Finding("canary-loss-collapse", WARN, f"loss reached {reported[collapsed[0]]:.2e} at reported step index {collapsed[0]} (floor {floor:.0e}): a loss at zero this early means saturated weights, label leakage, or a toy dataset the model memorized; confirm before trusting the run", PHASE_CANARY, {"collapsed_steps": collapsed[:10], "floor": floor}))
             else:
-                out.append(Finding("canary-loss-collapse", PASS, f"loss stayed above {LOSS_COLLAPSE_FLOOR:.0e} (min {min(reported):.4f})", PHASE_CANARY))
+                out.append(Finding("canary-loss-collapse", PASS, f"loss stayed above {floor:.0e} (min {min(reported):.4f})", PHASE_CANARY, {"floor": floor}))
             k = max(1, len(reported) // 4)
             head, tail = statistics.fmean(reported[:k]), statistics.fmean(reported[-k:])
             if not req.require_loss_decrease:

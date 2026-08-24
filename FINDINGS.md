@@ -70,3 +70,25 @@ space exceeds 1 PB (`DISK_FREE_PLAUSIBLE_MAX_GB`), naming the probe path and
 the implausible number. Covered by `tests/test_env.py` with the exact figure
 Modal returned. Everything else on the T4 run held: GPU visible, peak memory
 reported, checkpoint written on the GPU and restored in a fresh process.
+
+### F-005 (2026-08-24, OPEN) The collapse floor was finer than HF Trainer can report
+
+**What happened.** The first real-model run (pythia-160m, A10G, lr 5e-4, 240
+synthetic rows) tripped `canary-loss-collapse`: 8.78 to 0.0000 by the third
+step. Everything else passed, including a 977 MB checkpoint written on the GPU
+and restored in a fresh process.
+
+**What it means.** Two things, one resolved and one not. Resolved: HF Trainer
+logs `loss` rounded to four decimals, so "0.0000" means "below 5e-5", and the
+check's 1e-6 floor was asking a question the source cannot answer. Unresolved:
+whether this run is a 160M model legitimately memorizing a 24-word toy corpus
+in three steps, or something degenerate in the collator or label masking. The
+WARN is correct either way ("confirm before trusting"), but the tool cannot yet
+tell the two apart, and it should say which.
+
+**What changed.** The floor is now 1e-4, and the protocol gained an optional
+`loss_resolution` field: an adapter that can only report coarse losses says
+so, and the collapse floor rises to match. The HF adapter reports 1e-4.
+Still to do: reproduce the pythia run with full-precision loss and a
+held-out evaluation, then decide whether "collapse on a tiny dataset" needs
+its own wording or a data-size gate.
