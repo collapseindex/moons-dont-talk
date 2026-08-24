@@ -1,4 +1,4 @@
-# 🌑 moons-dont-talk
+# 🌙 moons-dont-talk
 
 **Moons don't talk. Receipts do.**
 
