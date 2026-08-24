@@ -14,6 +14,9 @@ from ..findings import FAIL, NA, PASS, PHASE_PLAN, UNAVAILABLE, WARN, Finding
 
 GB = 1024 ** 3
 NVIDIA_SMI_TIMEOUT_S = 10
+# 1 PB. No single training box has more free space than this; a larger
+# number is a virtual filesystem lying, not a disk.
+DISK_FREE_PLAUSIBLE_MAX_GB = 1_000_000.0
 
 
 def check_output_dir_writable(path: Path) -> Finding:
@@ -34,6 +37,17 @@ def check_disk_free(path: Path, min_free_gb: float) -> Finding:
     except OSError as exc:
         return Finding("env-disk-free", UNAVAILABLE, f"could not read disk usage at {probe}: {exc}", PHASE_PLAN)
     free_gb = usage.free / GB
+    if free_gb > DISK_FREE_PLAUSIBLE_MAX_GB:
+        # Container overlay filesystems (seen on Modal: 8 EB "free") report
+        # numbers no disk has. A check that passes on nonsense is worse than
+        # one that says it cannot see. FINDINGS.md F-004.
+        return Finding(
+            "env-disk-free",
+            UNAVAILABLE,
+            f"filesystem at {probe} reports {free_gb:,.0f} GB free, which is not a real disk (container overlay?); free space not verified",
+            PHASE_PLAN,
+            {"reported_free_gb": free_gb, "plausible_max_gb": DISK_FREE_PLAUSIBLE_MAX_GB},
+        )
     status = FAIL if free_gb < min_free_gb else PASS
     return Finding(
         "env-disk-free",

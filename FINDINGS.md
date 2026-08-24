@@ -52,3 +52,21 @@ attached to the following step and the first was empty.
 **What changed.** The adapter holds each step until its `on_log` arrives and
 flushes it without a loss only if the next step comes first. 12 of 12 losses
 now line up with their steps.
+
+### F-004 (2026-08-24) The disk check passed on 8 exabytes of free space
+
+**What happened.** The first gate on a rented GPU (Modal, T4) printed
+`env-disk-free PASS: 8589934592.0 GB free`. The container's overlay
+filesystem reports a number no disk has, and the check compared it to the
+5 GB minimum and passed it.
+
+**What it means.** A check that passes on nonsense is worse than one that
+says it cannot see. In a container the real limit is the volume or the
+ephemeral disk quota, neither of which `shutil.disk_usage` on an overlay
+reports. The gate had verified nothing and said PASS.
+
+**What changed.** `env-disk-free` reports UNAVAILABLE when the reported free
+space exceeds 1 PB (`DISK_FREE_PLAUSIBLE_MAX_GB`), naming the probe path and
+the implausible number. Covered by `tests/test_env.py` with the exact figure
+Modal returned. Everything else on the T4 run held: GPU visible, peak memory
+reported, checkpoint written on the GPU and restored in a fresh process.
