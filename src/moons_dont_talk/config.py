@@ -1,0 +1,241 @@
+"""Job configuration: the one file mdt reads about the job.
+
+Defaults live here and nowhere else. Every threshold a check compares
+against comes out of `Requirements`, so changing a number changes it for
+the report, the receipt, and the tests at once.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+CONFIG_VERSION = 1
+DEFAULT_CONFIG_NAMES = ("mdt.yaml", "mdt.yml", "mdt.json")
+
+# Requirement defaults. WARN thresholds are soft, FAIL thresholds are hard.
+DEFAULT_MAX_TRAIN_VAL_OVERLAP_PCT = 0.0
+DEFAULT_MAX_DUPLICATE_PCT = 1.0
+DEFAULT_MAX_MALFORMED_PCT = 0.5
+DEFAULT_MIN_CLASS_SHARE_PCT = 5.0
+DEFAULT_MAX_OVERLENGTH_WARN_PCT = 1.0
+DEFAULT_MAX_OVERLENGTH_FAIL_PCT = 10.0
+DEFAULT_MIN_FREE_DISK_GB = 5.0
+DEFAULT_MAX_LEARNING_RATE_WARN = 1.0
+DEFAULT_LOADER_WAIT_WARN_SHARE = 0.30
+DEFAULT_STEP_TIME_CV_WARN = 0.50
+DEFAULT_STEP_TIME_PROFILE_FLOOR_S = 0.05
+DEFAULT_CANARY_STEPS = 20
+DEFAULT_CANARY_CHECKPOINT_EVERY = 10
+DEFAULT_CANARY_RESUME_STEPS = 5
+DEFAULT_CANARY_TIMEOUT_S = 600
+DEFAULT_CANARY_WARMUP_STEPS = 2
+# Approximate tokens per whitespace word when no tokenizer is available.
+DEFAULT_TOKENS_PER_WORD = 1.3
+
+UNPINNED_REVISIONS = {"", "main", "master", "latest", "head"}
+
+
+@dataclass
+class TrainSpec:
+    command: Any = None  # str or list[str]
+    max_steps: Optional[int] = None
+    per_device_batch_size: Optional[int] = None
+    grad_accum: int = 1
+    num_devices: int = 1
+    checkpoint_every: Optional[int] = None
+    eval_every: Optional[int] = None
+    learning_rate: Optional[float] = None
+    max_seq_len: Optional[int] = None
+    output_dir: str = "runs/mdt"
+
+
+@dataclass
+class DataSpec:
+    train: Optional[str] = None
+    val: Optional[str] = None
+    text_field: str = "text"
+    label_field: Optional[str] = None
+
+
+@dataclass
+class ModelSpec:
+    name: Optional[str] = None
+    revision: Optional[str] = None
+    tokenizer_revision: Optional[str] = None
+
+
+@dataclass
+class CanarySpec:
+    steps: int = DEFAULT_CANARY_STEPS
+    checkpoint_every: int = DEFAULT_CANARY_CHECKPOINT_EVERY
+    resume_steps: int = DEFAULT_CANARY_RESUME_STEPS
+    timeout_s: int = DEFAULT_CANARY_TIMEOUT_S
+    warmup_steps: int = DEFAULT_CANARY_WARMUP_STEPS
+
+
+@dataclass
+class Requirements:
+    max_train_val_overlap_pct: float = DEFAULT_MAX_TRAIN_VAL_OVERLAP_PCT
+    max_duplicate_pct: float = DEFAULT_MAX_DUPLICATE_PCT
+    max_malformed_pct: float = DEFAULT_MAX_MALFORMED_PCT
+    min_class_share_pct: float = DEFAULT_MIN_CLASS_SHARE_PCT
+    max_overlength_warn_pct: float = DEFAULT_MAX_OVERLENGTH_WARN_PCT
+    max_overlength_fail_pct: float = DEFAULT_MAX_OVERLENGTH_FAIL_PCT
+    min_free_disk_gb: float = DEFAULT_MIN_FREE_DISK_GB
+    max_learning_rate_warn: float = DEFAULT_MAX_LEARNING_RATE_WARN
+    loader_wait_warn_share: float = DEFAULT_LOADER_WAIT_WARN_SHARE
+    step_time_cv_warn: float = DEFAULT_STEP_TIME_CV_WARN
+    max_hours: Optional[float] = None
+    max_cost_usd: Optional[float] = None
+    require_gpu: bool = False
+    require_pinned_revision: bool = False
+    require_loss_decrease: bool = True
+
+
+@dataclass
+class EconomicsSpec:
+    gpu_hourly_usd: Optional[float] = None
+
+
+@dataclass
+class JobConfig:
+    train: TrainSpec = field(default_factory=TrainSpec)
+    data: DataSpec = field(default_factory=DataSpec)
+    model: ModelSpec = field(default_factory=ModelSpec)
+    canary: CanarySpec = field(default_factory=CanarySpec)
+    requirements: Requirements = field(default_factory=Requirements)
+    economics: EconomicsSpec = field(default_factory=EconomicsSpec)
+    raw: dict[str, Any] = field(default_factory=dict)
+    path: Optional[Path] = None
+
+    @property
+    def base_dir(self) -> Path:
+        return self.path.parent if self.path else Path.cwd()
+
+    def resolve(self, rel: Optional[str]) -> Optional[Path]:
+        if rel is None:
+            return None
+        p = Path(rel)
+        return p if p.is_absolute() else (self.base_dir / p)
+
+    @property
+    def output_dir(self) -> Path:
+        return self.resolve(self.train.output_dir) or (self.base_dir / "runs" / "mdt")
+
+    @property
+    def mdt_dir(self) -> Path:
+        return self.output_dir / "mdt"
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _build(cls, section: Any, name: str):
+    if section is None:
+        return cls()
+    if not isinstance(section, dict):
+        raise ConfigError(f"section {name!r} must be a mapping")
+    known = set(cls.__dataclass_fields__)
+    unknown = sorted(set(section) - known)
+    if unknown:
+        raise ConfigError(f"section {name!r} has unknown keys: {unknown}")
+    return cls(**section)
+
+
+def load_config(path: str | Path) -> JobConfig:
+    p = Path(path)
+    if not p.exists():
+        raise ConfigError(f"config not found: {p}")
+    text = p.read_text(encoding="utf-8")
+    if p.suffix.lower() == ".json":
+        raw = json.loads(text)
+    else:
+        try:
+            import yaml  # type: ignore
+        except ImportError as exc:  # pragma: no cover
+            raise ConfigError("PyYAML is required to read YAML configs; use mdt.json instead") from exc
+        raw = yaml.safe_load(text)
+    if not isinstance(raw, dict):
+        raise ConfigError("config root must be a mapping")
+    version = raw.get("version", CONFIG_VERSION)
+    if version != CONFIG_VERSION:
+        raise ConfigError(f"unsupported config version {version!r} (expected {CONFIG_VERSION})")
+    cfg = JobConfig(
+        train=_build(TrainSpec, raw.get("train"), "train"),
+        data=_build(DataSpec, raw.get("data"), "data"),
+        model=_build(ModelSpec, raw.get("model"), "model"),
+        canary=_build(CanarySpec, raw.get("canary"), "canary"),
+        requirements=_build(Requirements, raw.get("requirements"), "requirements"),
+        economics=_build(EconomicsSpec, raw.get("economics"), "economics"),
+        raw=copy.deepcopy(raw),
+        path=p.resolve(),
+    )
+    if cfg.train.command is None:
+        raise ConfigError("train.command is required")
+    return cfg
+
+
+def find_config(explicit: Optional[str] = None) -> Path:
+    if explicit:
+        return Path(explicit)
+    for name in DEFAULT_CONFIG_NAMES:
+        if Path(name).exists():
+            return Path(name)
+    raise ConfigError(
+        f"no config found; looked for {', '.join(DEFAULT_CONFIG_NAMES)}. Run `mdt init`."
+    )
+
+
+INIT_TEMPLATE = """# moons-dont-talk job config (version 1)
+# Moons don't talk. Receipts do.
+version: 1
+
+train:
+  # How to start training. `{python}` expands to the interpreter running mdt.
+  # The trainer must honor the MDT_* environment variables (see README, Protocol).
+  command: "{python} train.py"
+  max_steps: 5000
+  per_device_batch_size: 8
+  grad_accum: 4
+  num_devices: 1
+  checkpoint_every: 500
+  eval_every: 500
+  learning_rate: 2.0e-5
+  max_seq_len: 2048
+  output_dir: runs/exp1
+
+data:
+  train: data/train.jsonl
+  val: data/val.jsonl
+  text_field: text
+  label_field: label      # remove if the task has no labels
+
+model:
+  name: my-org/base-model
+  revision: ""            # pin a commit hash; "main" is not a pin
+  tokenizer_revision: ""
+
+canary:
+  steps: 20
+  checkpoint_every: 10
+  resume_steps: 5
+  timeout_s: 600
+
+requirements:
+  max_train_val_overlap_pct: 0.0
+  max_duplicate_pct: 1.0
+  max_malformed_pct: 0.5
+  min_free_disk_gb: 5
+  require_gpu: false
+  require_pinned_revision: false
+  # max_hours: 10
+  # max_cost_usd: 400
+
+economics:
+  # gpu_hourly_usd: 2.50   # leave unset and cost is reported as NOT ESTIMATED
+"""

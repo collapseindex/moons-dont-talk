@@ -1,0 +1,118 @@
+"""mdt command line.
+
+Exit codes: 0 PASS or WARN, 1 FAIL, 2 usage or config error.
+`verify`: 0 VALID, 1 STALE, 2 INVALID or TAMPERED.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Optional
+
+from . import __version__
+from .config import DEFAULT_CONFIG_NAMES, INIT_TEMPLATE, ConfigError, find_config, load_config
+from .findings import FAIL
+from .gate import run_gate, run_plan
+from .receipt import INVALID, STALE, TAMPERED, verify_receipt
+from .report import render_gate, render_verify
+
+EXIT_OK = 0
+EXIT_FAIL = 1
+EXIT_ERROR = 2
+
+
+def _load(path_arg: Optional[str]):
+    try:
+        return load_config(find_config(path_arg))
+    except ConfigError as exc:
+        print(f"mdt: {exc}", file=sys.stderr)
+        sys.exit(EXIT_ERROR)
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    target = Path(args.path or DEFAULT_CONFIG_NAMES[0])
+    if target.exists() and not args.force:
+        print(f"mdt: {target} exists; use --force to overwrite", file=sys.stderr)
+        return EXIT_ERROR
+    target.write_text(INIT_TEMPLATE, encoding="utf-8")
+    print(f"wrote {target}. Edit it, then run: mdt gate")
+    return EXIT_OK
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    cfg = _load(args.config)
+    findings = run_plan(cfg)
+    if args.json:
+        print(json.dumps({"checks": [f.to_dict() for f in findings]}, indent=2, default=str))
+    else:
+        print(render_gate(findings, None, None, None))
+    return EXIT_FAIL if any(f.status == FAIL for f in findings) else EXIT_OK
+
+
+def cmd_gate(args: argparse.Namespace) -> int:
+    cfg = _load(args.config)
+    result = run_gate(cfg, with_canary=not args.no_canary, write=not args.no_receipt)
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, default=str))
+    else:
+        print(render_gate(result.findings, result.receipt, str(result.receipt_path) if result.receipt_path else None, result.economics))
+    return EXIT_FAIL if result.verdict == FAIL else EXIT_OK
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    res = verify_receipt(args.receipt)
+    if args.json:
+        print(json.dumps(res.to_dict(), indent=2, default=str))
+    else:
+        print(render_verify(res))
+    if res.status in (INVALID, TAMPERED):
+        return EXIT_ERROR
+    if res.status == STALE:
+        return EXIT_FAIL
+    return EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="mdt", description="moons-dont-talk: preflight gate for ML training runs")
+    ap.add_argument("--version", action="version", version=f"mdt {__version__}")
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("init", help="write a starter mdt.yaml")
+    p.add_argument("path", nargs="?")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_init)
+
+    for name, fn, help_text in (
+        ("plan", cmd_plan, "static checks only: data, config, environment"),
+        ("gate", cmd_gate, "plan + canary + checkpoint proof + economics + receipt"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("-c", "--config", help="config path (default: mdt.yaml)")
+        p.add_argument("--json", action="store_true", help="machine-readable output")
+        if name == "gate":
+            p.add_argument("--no-canary", action="store_true", help="skip the canary and checkpoint proof")
+            p.add_argument("--no-receipt", action="store_true", help="do not write a receipt")
+        p.set_defaults(func=fn)
+
+    p = sub.add_parser("canary", help="alias for gate (the canary is the gate)")
+    p.add_argument("-c", "--config")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_gate, no_canary=False, no_receipt=False)
+
+    p = sub.add_parser("verify", help="re-check a receipt against the current data, config, code, and environment")
+    p.add_argument("receipt")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_verify)
+    return ap
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

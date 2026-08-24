@@ -1,0 +1,99 @@
+"""Hugging Face Trainer adapter (EXPERIMENTAL, not yet exercised against a
+live Trainer in this release; the toy trainer is the reference protocol
+implementation).
+
+Two pieces:
+
+    from moons_dont_talk.adapters.hf import apply_directives, MDTCallback
+
+    args = TrainingArguments(...)
+    resume = apply_directives(args)          # honors MDT_MAX_STEPS etc.
+    trainer = Trainer(..., args=args, callbacks=[MDTCallback()])
+    trainer.train(resume_from_checkpoint=resume)
+
+`apply_directives` rewrites max_steps, save_steps, and output_dir when mdt
+is driving; it is a no-op otherwise. `MDTCallback` emits the protocol
+events from Trainer callbacks. Peak memory comes from torch.cuda when a
+GPU is present, else it is reported as unavailable.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from ..protocol import TelemetryWriter, TrainerDirectives
+
+try:  # pragma: no cover - exercised only with transformers installed
+    from transformers import TrainerCallback  # type: ignore
+except ImportError:  # pragma: no cover
+    TrainerCallback = object  # type: ignore
+
+MB = 1024 * 1024
+
+
+def apply_directives(training_args: Any) -> Optional[str]:
+    """Mutate TrainingArguments per the MDT_* environment. Returns the
+    checkpoint path to resume from, or None."""
+    d = TrainerDirectives.from_env()
+    if not d.active:
+        return None
+    if d.max_steps is not None:
+        training_args.max_steps = d.max_steps
+    if d.checkpoint_dir:
+        training_args.output_dir = d.checkpoint_dir
+    if d.checkpoint_every is not None:
+        if d.checkpoint_every > 0:
+            training_args.save_strategy = "steps"
+            training_args.save_steps = d.checkpoint_every
+        else:
+            training_args.save_strategy = "no"
+    training_args.logging_steps = 1
+    return d.resume_from
+
+
+def _peak_mem_mb() -> Optional[float]:
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            return torch.cuda.max_memory_allocated() / MB
+    except ImportError:
+        pass
+    return None
+
+
+class MDTCallback(TrainerCallback):  # type: ignore[misc]
+    def __init__(self) -> None:
+        self._d = TrainerDirectives.from_env()
+        self._tele = TelemetryWriter(self._d.telemetry_path)
+        self._t0: Optional[float] = None
+        self._last_loss: Optional[float] = None
+        self._resumed: Optional[int] = None
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        resumed = state.global_step if state.global_step else None
+        self._resumed = resumed
+        self._tele.start(state.global_step, resumed)
+
+    def on_step_begin(self, args, state, control, **kwargs):
+        self._t0 = time.perf_counter()
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if logs and "loss" in logs:
+            try:
+                self._last_loss = float(logs["loss"])
+            except (TypeError, ValueError):
+                self._last_loss = float("nan")
+
+    def on_step_end(self, args, state, control, **kwargs):
+        dt = (time.perf_counter() - self._t0) if self._t0 is not None else 0.0
+        self._tele.step(state.global_step, self._last_loss, dt, None, _peak_mem_mb())
+
+    def on_save(self, args, state, control, **kwargs):
+        path = Path(args.output_dir) / f"checkpoint-{state.global_step}"
+        self._tele.checkpoint(state.global_step, str(path))
+
+    def on_train_end(self, args, state, control, **kwargs):
+        self._tele.end("ok")

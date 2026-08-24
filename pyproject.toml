@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "moons-dont-talk"
+version = "0.1.0"
+description = "Preflight gate for ML training runs. Moons don't talk. Receipts do."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+authors = [{name = "Alex Kwon"}]
+keywords = ["ml", "training", "preflight", "validation", "receipts"]
+dependencies = [
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+# The Hugging Face adapter. The core never imports torch or transformers;
+# the adapter is loaded only when a user asks for it.
+hf = ["transformers>=4.30", "torch>=2.0"]
+
+[project.scripts]
+mdt = "moons_dont_talk.cli:main"
+moons-dont-talk = "moons_dont_talk.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
