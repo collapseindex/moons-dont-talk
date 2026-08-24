@@ -173,11 +173,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         if not math.isfinite(loss):
             loss = float("nan")
         if args.fault == "diverge" and step > 3:
-            # What lr 5e-4 did to pythia-410m: finite loss, 250x in four steps (F-006).
+            # What lr 5e-4 did to pythia-410m: finite loss, 250x in four steps (D-006).
             loss = loss * (4.0 ** (step - 3))
         if args.fault == "zero_loss" and step > 3:
             # What an absurd learning rate did to a real AdamW+clipping run:
-            # saturation, loss pinned at zero, no NaN (FINDINGS.md F-001).
+            # saturation, loss pinned at zero, no NaN (FINDINGS.md D-001).
             loss = 0.0
         tele.step(step, loss, time.perf_counter() - t0, loader_wait, None)
         if ckpt_every and step % ckpt_every == 0:

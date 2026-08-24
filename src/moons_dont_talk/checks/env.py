@@ -40,7 +40,7 @@ def check_disk_free(path: Path, min_free_gb: float) -> Finding:
     if free_gb > DISK_FREE_PLAUSIBLE_MAX_GB:
         # Container overlay filesystems (seen on Modal: 8 EB "free") report
         # numbers no disk has. A check that passes on nonsense is worse than
-        # one that says it cannot see. FINDINGS.md F-004.
+        # one that says it cannot see. FINDINGS.md D-004.
         return Finding(
             "env-disk-free",
             UNAVAILABLE,

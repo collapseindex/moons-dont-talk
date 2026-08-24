@@ -1,0 +1,45 @@
+cff-version: 1.2.0
+title: "moons-dont-talk: a preflight gate for ML training runs"
+message: >-
+  If you use moons-dont-talk, or reuse its checks or its protocol, please cite
+  it. When citing a RESULT it produced, quote the receipt id alongside the
+  version: the version says which release, the receipt says which data,
+  config, code and environment the verdict was bound to.
+type: software
+authors:
+  - family-names: Kwon
+    given-names: Alex
+    email: ask@collapseindex.org
+    alias: collapseindex
+repository-code: "https://github.com/collapseindex/moons-dont-talk"
+license: Apache-2.0
+version: 0.1.0
+date-released: "2026-08-24"
+keywords:
+  - machine learning
+  - training
+  - preflight
+  - verification
+  - checkpoints
+  - reproducibility
+  - receipts
+abstract: >-
+  moons-dont-talk checks a training job before the accelerators get it. It
+  reads the data, the config and the machine; runs a short canary of the real
+  training command; proves the checkpoint by restoring it in a fresh process;
+  projects runtime and cost against declared limits; and writes a receipt that
+  binds the verdict to fingerprints of the data, config, code and environment,
+  so any drift invalidates the verdict field by field. Trainers are wired
+  through a five-variable environment protocol and JSON-lines telemetry, so any
+  framework can be gated; a pure-Python reference trainer lets the planted-defect
+  corpus run on CPU. Every check is negative-tested, coverage is reported
+  honestly (a check that cannot see says so), and defects in the tool are
+  recorded in a permanent ledger alongside what it found.
+references:
+  - type: generic
+    title: "The planted-defect corpus"
+    notes: >-
+      tests/corpus.py: jobs with exactly one thing wrong each, plus a clean
+      control. Cite defect recall and the false-block rate together; a gate
+      loud enough to catch every planted defect can also block every good run,
+      and only the second number tells them apart.

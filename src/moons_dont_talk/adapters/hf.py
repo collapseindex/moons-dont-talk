@@ -32,7 +32,7 @@ except ImportError:  # pragma: no cover
 
 MB = 1024 * 1024
 # Trainer logs `loss` rounded to four decimals; report that so the collapse
-# floor never pretends to see finer than the source can show (F-005).
+# floor never pretends to see finer than the source can show (D-005).
 HF_LOSS_RESOLUTION = 1e-4
 
 

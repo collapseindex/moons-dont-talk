@@ -16,7 +16,7 @@ def _fake_usage(monkeypatch, free_gb: float):
 
 
 def test_container_overlay_exabytes_is_unavailable_not_pass(tmp_path, monkeypatch):
-    # F-004: Modal's overlay reported 8,589,934,592 GB free and the check said PASS.
+    # D-004: Modal's overlay reported 8,589,934,592 GB free and the check said PASS.
     _fake_usage(monkeypatch, 8_589_934_592.0)
     f = check_disk_free(tmp_path, 5.0)
     assert f.status == UNAVAILABLE

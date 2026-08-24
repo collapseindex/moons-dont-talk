@@ -12,9 +12,9 @@ from ..findings import FAIL, NA, PASS, PHASE_CANARY, UNAVAILABLE, WARN, Finding
 from ..protocol import EVENT_CHECKPOINT, EVENT_END, EVENT_MALFORMED, EVENT_START, EVENT_STEP, parse_loss
 
 # A loss at or below this within a canary from a fresh start is treated as
-# collapse, not convergence (F-001). The floor is 1e-4 because HF Trainer
+# collapse, not convergence (D-001). The floor is 1e-4 because HF Trainer
 # logs loss rounded to four decimals, so anything finer cannot be observed
-# through that adapter (F-005); a trainer that reports a "loss_resolution"
+# through that adapter (D-005); a trainer that reports a "loss_resolution"
 # coarser than this raises the floor to match.
 LOSS_COLLAPSE_FLOOR = 1e-4
 
@@ -147,7 +147,7 @@ def run_runtime_checks(cfg: JobConfig, run: CanaryRun, target_steps: int) -> lis
             peak = max(reported)
             blowup = (peak / head) if head > 0 else 0.0
             if blowup > req.max_loss_blowup_factor:
-                out.append(Finding("canary-loss-divergence", FAIL, f"loss rose to {peak:.4g}, {blowup:.0f}x its opening level {head:.4g} (limit {req.max_loss_blowup_factor:g}x): the run is diverging while staying finite; F-006", PHASE_CANARY, {"peak": peak, "head": head, "factor": blowup}))
+                out.append(Finding("canary-loss-divergence", FAIL, f"loss rose to {peak:.4g}, {blowup:.0f}x its opening level {head:.4g} (limit {req.max_loss_blowup_factor:g}x): the run is diverging while staying finite; D-006", PHASE_CANARY, {"peak": peak, "head": head, "factor": blowup}))
             else:
                 out.append(Finding("canary-loss-divergence", PASS, f"loss peaked at {blowup:.1f}x its opening level (limit {req.max_loss_blowup_factor:g}x)", PHASE_CANARY, {"factor": blowup}))
             if not req.require_loss_decrease:
