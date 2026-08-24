@@ -191,6 +191,7 @@ All defaults live in one place: [src/moons_dont_talk/config.py](src/moons_dont_t
 | canary-progress | canary | fewer steps than the canary target |
 | canary-finite-loss | canary | any NaN/inf loss |
 | canary-loss-collapse | canary | WARN when loss hits zero during the canary (saturation or leakage; see FINDINGS F-001) |
+| canary-loss-divergence | canary | FAIL when loss rises past `max_loss_blowup_factor` (10x) its opening level while finite (FINDINGS F-006) |
 | canary-loss-trend | canary | WARN when loss did not fall across the canary |
 | canary-step-time | canary | WARN when step-time CV exceeds `step_time_cv_warn` (n/a below 50 ms/step) |
 | canary-loader-wait | canary | WARN when data loading exceeds `loader_wait_warn_share` of step time |
@@ -219,14 +220,14 @@ hash of the installed Python distributions. The receipt's own hash is its ID.
 ## Validation
 
 `python -m pytest` runs the planted-defect corpus in
-[tests/corpus.py](tests/corpus.py): 21 jobs with exactly one thing wrong each,
+[tests/corpus.py](tests/corpus.py): 22 jobs with exactly one thing wrong each,
 plus a clean control. The suite reports **defect recall** (planted defects
 caught by the named check) and **false blocks** (FAIL or WARN on the clean
 control) separately, because "we catch everything" and "we block nothing good"
-are different claims. Current: recall 21/21, false blocks 0/1.
+are different claims. Current: recall 22/22, false blocks 0/1.
 
 What the tool got wrong and what changed because of it lives in
-[FINDINGS.md](FINDINGS.md). The first live Trainer test produced three entries.
+[FINDINGS.md](FINDINGS.md). Two live Trainer tests and two Modal GPU runs produced the first six entries.
 
 ## Security and privacy
 

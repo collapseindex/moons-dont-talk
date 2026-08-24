@@ -71,7 +71,7 @@ the implausible number. Covered by `tests/test_env.py` with the exact figure
 Modal returned. Everything else on the T4 run held: GPU visible, peak memory
 reported, checkpoint written on the GPU and restored in a fresh process.
 
-### F-005 (2026-08-24, OPEN) The collapse floor was finer than HF Trainer can report
+### F-005 (2026-08-24, CLOSED) The collapse floor was finer than HF Trainer can report
 
 **What happened.** The first real-model run (pythia-160m, A10G, lr 5e-4, 240
 synthetic rows) tripped `canary-loss-collapse`: 8.78 to 0.0000 by the third
@@ -89,6 +89,25 @@ tell the two apart, and it should say which.
 **What changed.** The floor is now 1e-4, and the protocol gained an optional
 `loss_resolution` field: an adapter that can only report coarse losses says
 so, and the collapse floor rises to match. The HF adapter reports 1e-4.
-Still to do: reproduce the pythia run with full-precision loss and a
-held-out evaluation, then decide whether "collapse on a tiny dataset" needs
-its own wording or a data-size gate.
+**Resolution.** Reproduced on pythia-410m (CPU, full precision, same data,
+same lr): label masking was normal (7 to 11 label tokens per 32-token row),
+and the loss went 8.60, 15.48, 2210.78, 1501.48 with held-out val at 12,076.
+The recipe is destructive for pythia at lr 5e-4; the 160m "0.0000" was
+saturation, F-001's shape, not memorization. The WARN was correct. The
+reproduction surfaced F-006.
+
+### F-006 (2026-08-24) A 250x loss explosion only earned a WARN
+
+**What happened.** The F-005 reproduction (pythia-410m, lr 5e-4) diverged
+while staying finite: loss 8.6 to 2,211 in three steps, grad norm to 7,908.
+`canary-finite-loss` passed (nothing was NaN) and the only check that
+noticed was `canary-loss-trend`, a soft WARN meant for "did not improve."
+
+**What it means.** Divergence and non-improvement are different failures with
+different remedies, and a gate that files a blown-up run under "maybe noisy"
+will clear it. Finite is not the same as fine.
+
+**What changed.** Added `canary-loss-divergence`: FAIL when loss rises past
+`requirements.max_loss_blowup_factor` (default 10x) its opening level. A
+`diverge` fault in the toy trainer plants it; corpus case
+`loss_divergence_finite`.

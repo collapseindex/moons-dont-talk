@@ -124,12 +124,14 @@ def run_runtime_checks(cfg: JobConfig, run: CanaryRun, target_steps: int) -> lis
     if not reported:
         out.append(Finding("canary-finite-loss", UNAVAILABLE, "trainer reported no loss values", PHASE_CANARY))
         out.append(Finding("canary-loss-collapse", UNAVAILABLE, "trainer reported no loss values", PHASE_CANARY))
+        out.append(Finding("canary-loss-divergence", UNAVAILABLE, "trainer reported no loss values", PHASE_CANARY))
         out.append(Finding("canary-loss-trend", UNAVAILABLE, "trainer reported no loss values", PHASE_CANARY))
     else:
         bad = [i for i, l in enumerate(reported) if not _finite(l)]
         if bad:
             out.append(Finding("canary-finite-loss", FAIL, f"non-finite loss at {len(bad)} step(s); first at reported step index {bad[0]}", PHASE_CANARY, {"non_finite_steps": bad[:10]}))
             out.append(Finding("canary-loss-collapse", NA, "not evaluated: loss was non-finite", PHASE_CANARY))
+            out.append(Finding("canary-loss-divergence", NA, "not evaluated: loss was non-finite", PHASE_CANARY))
             out.append(Finding("canary-loss-trend", NA, "not evaluated: loss was non-finite", PHASE_CANARY))
         else:
             out.append(Finding("canary-finite-loss", PASS, f"all {len(reported)} losses finite (first {reported[0]:.4f}, last {reported[-1]:.4f})", PHASE_CANARY))
@@ -142,6 +144,12 @@ def run_runtime_checks(cfg: JobConfig, run: CanaryRun, target_steps: int) -> lis
                 out.append(Finding("canary-loss-collapse", PASS, f"loss stayed above {floor:.0e} (min {min(reported):.4f})", PHASE_CANARY, {"floor": floor}))
             k = max(1, len(reported) // 4)
             head, tail = statistics.fmean(reported[:k]), statistics.fmean(reported[-k:])
+            peak = max(reported)
+            blowup = (peak / head) if head > 0 else 0.0
+            if blowup > req.max_loss_blowup_factor:
+                out.append(Finding("canary-loss-divergence", FAIL, f"loss rose to {peak:.4g}, {blowup:.0f}x its opening level {head:.4g} (limit {req.max_loss_blowup_factor:g}x): the run is diverging while staying finite; F-006", PHASE_CANARY, {"peak": peak, "head": head, "factor": blowup}))
+            else:
+                out.append(Finding("canary-loss-divergence", PASS, f"loss peaked at {blowup:.1f}x its opening level (limit {req.max_loss_blowup_factor:g}x)", PHASE_CANARY, {"factor": blowup}))
             if not req.require_loss_decrease:
                 out.append(Finding("canary-loss-trend", NA, "loss-decrease requirement disabled", PHASE_CANARY))
             elif len(reported) < 4:

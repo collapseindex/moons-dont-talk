@@ -28,6 +28,8 @@ DEFAULT_MAX_LEARNING_RATE_WARN = 1.0
 DEFAULT_LOADER_WAIT_WARN_SHARE = 0.30
 DEFAULT_STEP_TIME_CV_WARN = 0.50
 DEFAULT_STEP_TIME_PROFILE_FLOOR_S = 0.05
+# Loss rising to this multiple of its opening level inside a canary is divergence.
+DEFAULT_MAX_LOSS_BLOWUP_FACTOR = 10.0
 DEFAULT_CANARY_STEPS = 20
 DEFAULT_CANARY_CHECKPOINT_EVERY = 10
 DEFAULT_CANARY_RESUME_STEPS = 5
@@ -94,6 +96,7 @@ class Requirements:
     require_gpu: bool = False
     require_pinned_revision: bool = False
     require_loss_decrease: bool = True
+    max_loss_blowup_factor: float = DEFAULT_MAX_LOSS_BLOWUP_FACTOR
 
 
 @dataclass
