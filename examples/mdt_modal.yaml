@@ -1,0 +1,37 @@
+# The HF job, gated on a rented GPU via Modal. See examples/modal_gate.py.
+# Differences from mdt_hf.yaml: the GPU is required, memory and step timing
+# are real, and the hourly rate is Modal's T4 list price.
+version: 1
+
+train:
+  command: "{python} hf_train.py --train data/train.jsonl --output-dir runs/modal --steps 500 --lr 5e-4"
+  max_steps: 500
+  per_device_batch_size: 8
+  grad_accum: 1
+  num_devices: 1
+  checkpoint_every: 100
+  eval_every: 100
+  learning_rate: 5.0e-4
+  max_seq_len: 32
+  output_dir: runs/modal
+
+data:
+  train: data/train.jsonl
+  val: data/val.jsonl
+  text_field: text
+  label_field: label
+
+canary:
+  steps: 12
+  checkpoint_every: 6
+  resume_steps: 4
+  timeout_s: 600
+
+requirements:
+  min_free_disk_gb: 1
+  require_gpu: true
+  max_hours: 1
+  max_cost_usd: 5
+
+economics:
+  gpu_hourly_usd: 0.59

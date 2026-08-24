@@ -139,6 +139,22 @@ trainer = Trainer(..., args=args, callbacks=[MDTCallback()])
 trainer.train(resume_from_checkpoint=resume)
 ```
 
+### On a rented GPU (Modal)
+
+The gate is substrate-agnostic, so it runs unchanged inside a Modal container:
+
+```bash
+modal profile activate <profile>
+modal run examples/modal_gate.py                  # tiny random GPT-2 on a T4
+modal run examples/modal_gate.py --model EleutherAI/pythia-160m --gpu A10G
+```
+
+`env-gpu-visible` and `canary-memory` report real numbers there, and the
+receipt is saved back to `examples/runs/modal/`. What leaves your machine: the
+package, `examples/`, and the generated example data. Cost: a few minutes of
+T4 at Modal's list price. This is opt-in by construction; nothing in `mdt`
+itself ever talks to the network.
+
 ## Configuration
 
 `mdt init` writes a commented template. Sections: `train` (command, max_steps,

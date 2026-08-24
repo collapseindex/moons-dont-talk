@@ -68,16 +68,25 @@ def main(argv=None) -> int:
     ap.add_argument("--output-dir", default="runs/hf")
     ap.add_argument("--steps", type=int, default=50)
     ap.add_argument("--lr", type=float, default=5e-4)
+    ap.add_argument("--model", default=None, help="HF hub id to fine-tune instead of the tiny random GPT-2 (downloads)")
     args = ap.parse_args(argv)
 
     texts = read_texts(Path(args.train))
-    tokenizer = build_tokenizer(texts)
-    config = GPT2Config(
-        vocab_size=len(tokenizer), n_positions=MAX_LEN, n_layer=N_LAYER, n_head=N_HEAD, n_embd=N_EMBD,
-        pad_token_id=tokenizer.pad_token_id,
-    )
     torch.manual_seed(0)
-    model = GPT2LMHeadModel(config)
+    if args.model:
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(args.model)
+        if tokenizer.pad_token is None:
+            tokenizer.pad_token = tokenizer.eos_token
+        model = AutoModelForCausalLM.from_pretrained(args.model)
+    else:
+        tokenizer = build_tokenizer(texts)
+        config = GPT2Config(
+            vocab_size=len(tokenizer), n_positions=MAX_LEN, n_layer=N_LAYER, n_head=N_HEAD, n_embd=N_EMBD,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+        model = GPT2LMHeadModel(config)
 
     targs = TrainingArguments(
         output_dir=args.output_dir,
@@ -87,7 +96,7 @@ def main(argv=None) -> int:
         logging_steps=1,
         save_strategy="no",
         report_to=[],
-        use_cpu=True,
+        use_cpu=not torch.cuda.is_available(),
         disable_tqdm=True,
         seed=0,
     )
