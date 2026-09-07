@@ -28,7 +28,7 @@ entries are against this tool**:
 - the first receipt `mdt run` ever wrote failed its own `mdt verify` as TAMPERED: a field was added to the body after the digest was taken ([D-007](FINDINGS.md#d-007))
 - a resumed run re-trained on batches it had already done: 20 steps covered 12 distinct batches, and nothing reported it ([D-008](FINDINGS.md#d-008))
 - a checkpoint killed halfway through was treated as resumable, because "not empty" was standing in for "complete" ([D-009](FINDINGS.md#d-009))
-- `mdt run` still has no stall timeout: a hung recipe is polled forever ([D-010](FINDINGS.md#d-010), open)
+- a hung recipe was polled forever, because "stalled" and "slow" look identical without the job's own pace to compare against ([D-010](FINDINGS.md#d-010))
 - the gate printed `effective batch = 32` for a job that trained at 8, because `grad_accum` was read by a check and by nothing else ([D-011](FINDINGS.md#d-011))
 - every restart row in every receipt recorded where the attempt ended in the field for where it started ([D-012](FINDINGS.md#d-012))
 - a resumed run drew a loss curve that folded back on itself, and a run with a custom checkpoint directory failed its own checkpoint check ([D-013](FINDINGS.md#d-013), [D-014](FINDINGS.md#d-014))
@@ -39,7 +39,7 @@ command that reproduces it.
 
 | series | count | what it records |
 |---|--:|---|
-| **D** | 16 | defects in moons-dont-talk itself (one open) |
+| **D** | 16 | defects in moons-dont-talk itself |
 | **O** | 2 | observations about real training runs |
 | **N** | 2 | negative results and proposed checks, recorded rather than dropped |
 
@@ -118,6 +118,15 @@ Three things happen there that a hand-written launcher usually skips:
   clean up, and the run picks up from the last checkpoint and finishes. That
   is the preempted-GPU case and it is the reason checkpoints exist.
   `tests/test_run.py` kills a real process to prove it.
+- **A hang dies.** "Stalled" is measured against the job's own pace, a rolling
+  median of its step time, so a slow recipe is left alone and a wedged one is
+  killed. A run that has not produced its first step yet is a different fault
+  and says so.
+- **A broken job fails fast.** Two attempts in a row that produce no steps at
+  all is a typo or a missing file, not a bad machine, and retrying it at
+  machine speed helps nobody. Restarts also back off, and the budget is earned
+  back by healthy progress, so three real glitches spread over twelve hours do
+  not cost the same as three instant crashes.
 - **The budget is enforced, not projected.** Hours and dollars are measured
   while the run spends them and the run stops itself at your limit. A
   projection nobody checks is a wish.
@@ -135,10 +144,21 @@ mdt run                       # writes and refreshes it as the run goes
 mdt dash <receipt.json>       # rebuild it later from a receipt
 ```
 
-One HTML file with the run baked into it: the loss curve as inline SVG, every
-check by phase, the attempt timeline if it restarted, steps against target,
-wall time, and cost against budget. While a run is going it rewrites itself on
-a cadence and carries a refresh header, so an open browser tab is a live view.
+One HTML file with the run baked into it, and it is meant to be enjoyable to
+leave open.
+
+**The moon is the progress bar.** A pixel moon waxes from new to full as the run
+completes, drawn one square at a time in SVG, with the real terminator of a
+waxing moon rather than a bar sliding across a circle. It sits in a starfield
+that twinkles, it breathes while the run is live, and it is the one number you
+can read from across the room. Everything is CSS keyframes and generated SVG:
+no script, no library, no network, still one file.
+
+Under it: the loss curve, every check by phase, the attempt timeline if it
+restarted, steps against target, wall time, and cost against budget. While a run
+is going the page rewrites itself on your configured cadence and carries a
+matching refresh header, so an open browser tab is a live view.
+`prefers-reduced-motion` turns all of it off.
 
 The curve draws **dashed rules at every restart and checkpoint**, because a loss
 jump at a restart boundary is the signature of optimizer, scheduler or RNG state

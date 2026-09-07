@@ -1,5 +1,28 @@
 # Changelog
 
+### v0.3.0 (2026-09-07)
+
+A dashboard worth leaving open, and a supervisor that knows the difference
+between slow, hung and broken.
+
+- **The moon is the progress bar.** A pixel moon waxes new to full with the run,
+  drawn as SVG squares on the real waxing terminator, in a twinkling starfield,
+  breathing while live. The loss curve draws itself, checkpoint rules fade in,
+  stat cards rise, the live badge blinks. All CSS keyframes and generated SVG:
+  no script, no library, no network, one file. `prefers-reduced-motion` disables
+  every animation.
+- Loss chart: dashed rules at every restart and checkpoint, min/max envelope so
+  a spike survives decimation, log scale past one decade, and SVG `<title>`
+  tooltips that need no JavaScript.
+- **Stall detection** (D-010): the threshold is a rolling median of the job's own
+  step time times `run.stall_factor`, floored at `run.stall_floor_s`, with a
+  separate `run.startup_grace_s` for a process that never reaches its first step.
+- **Restart policy**: exponential backoff, a budget that resets after healthy
+  progress, and a fail-fast rule for two consecutive attempts that produce no
+  steps. `max_restarts: 0` now means zero restarts.
+- Nine defects found and fixed, seven of them by surveying how other trainers
+  work. See FINDINGS D-008 through D-016.
+
 ### v0.2.0 (2026-09-07)
 
 The gate learned to fly the plane. `mdt run` takes a job past preflight and

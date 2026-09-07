@@ -32,7 +32,8 @@ def write_config(root: Path, recipe: str, **over) -> Path:
             "eval_every": over.pop("eval_every", 0),
             "output_dir": "runs/t",
         },
-        "run": {"max_restarts": over.pop("max_restarts", 2), "dashboard_every_s": 0.01, **over.pop("run", {})},
+        "run": {"max_restarts": over.pop("max_restarts", 2), "dashboard_every_s": 0.01,
+                "backoff_s": 0, **over.pop("run", {})},
         "requirements": {"min_free_disk_gb": 0.0, **over.pop("requirements", {})},
         "economics": over.pop("economics", {"gpu_hourly_usd": 1.0}),
         "params": over.pop("params", {}),
@@ -198,6 +199,40 @@ def test_a_recipe_that_always_crashes_gives_up_and_says_so(workspace):
     assert result.steps_done == 0
     assert result.receipt is not None, "a failed run still gets a receipt"
     assert result.receipt["verdict"] == FAIL
+
+
+def test_a_hung_recipe_is_killed_instead_of_polled_forever(workspace):
+    """D-010. The recipe trains five quick steps and then sleeps for an hour.
+    The threshold is learned from the run's own step time, so a stall is
+    detected in seconds here and would take minutes on a slow job."""
+    cfg = load_config(write_config(
+        workspace,
+        "recipes_for_tests:Hangs",
+        max_steps=50,
+        max_restarts=0,
+        params={"hang_after": 5, "step_sleep": 0.02, "batches_per_epoch": 50},
+        run={"stall_factor": 2, "stall_floor_s": 3, "startup_grace_s": 30, "backoff_s": 0},
+    ))
+    result = run_training(cfg, with_gate=False, on_line=lambda _: None)
+
+    assert result.hung_reason is not None, "the hang was never detected"
+    assert "no telemetry" in result.hung_reason
+    assert result.steps_done == 5
+    assert statuses(result)["run-completed"] == FAIL
+
+
+def test_a_recipe_that_never_starts_is_not_retried_forever(workspace):
+    """A process that produced no steps at all is a broken job, not a glitch.
+    Two of those in a row stops the run regardless of the restart budget."""
+    cfg = load_config(write_config(
+        workspace, "recipes_for_tests:AlwaysCrashes", max_restarts=10,
+    ))
+    result = run_training(cfg, with_gate=False, on_line=lambda _: None)
+
+    assert len(result.attempts) <= 2, (
+        f"a job that never produces a step should stop fast, took {len(result.attempts)} attempts"
+    )
+    assert statuses(result)["run-completed"] == FAIL
 
 
 def test_empty_batches_fail_rather_than_hang(workspace):

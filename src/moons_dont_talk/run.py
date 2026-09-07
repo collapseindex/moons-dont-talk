@@ -118,6 +118,7 @@ class RunResult:
     wall_s: float = 0.0
     cost_usd: Optional[float] = None
     stopped_reason: Optional[str] = None
+    hung_reason: Optional[str] = None
     telemetry_path: Optional[str] = None
     dashboard_path: Optional[str] = None
     receipt: Optional[dict[str, Any]] = None
@@ -146,6 +147,7 @@ class RunResult:
             "first_loss": first,
             "last_loss": last,
             "stopped_reason": self.stopped_reason,
+            "hung_reason": self.hung_reason,
             "checkpoints": sorted(set(self.checkpoints)),
             "telemetry": self.telemetry_path,
         }
@@ -307,6 +309,8 @@ def run_training(
     t_run = time.perf_counter()
     offset = 0
     attempt_index = 0
+    restarts_used = 0
+    zero_progress_streak = 0
     last_dash = 0.0
 
     while True:
@@ -338,13 +342,24 @@ def run_training(
 
         attempt_started_at = start_steps if resume else None
         stopped = None
+        stalled = None
+        last_event_at = time.perf_counter()
+        step_times: list[float] = []
+        prev_step_at = time.perf_counter()
         while True:
             events, offset = _tail_events(tele, offset)
+            if events:
+                last_event_at = time.perf_counter()
             for ev in events:
                 kind = ev.get("event")
                 if kind == EVENT_STEP:
                     step = ev.get("step")
                     loss = parse_loss(ev.get("loss"))
+                    now = time.perf_counter()
+                    step_times.append(now - prev_step_at)
+                    prev_step_at = now
+                    if len(step_times) > 50:
+                        del step_times[0]
                     if isinstance(step, int):
                         result.steps_done = max(result.steps_done, step)
                     if loss is not None and loss == loss and isinstance(step, int):
@@ -361,6 +376,31 @@ def run_training(
                 stopped = f"hour limit reached: {elapsed_h:.2f} h of {max_hours} h"
             elif max_cost is not None and cost is not None and cost > max_cost:
                 stopped = f"cost limit reached: ${cost:,.2f} of ${max_cost:,.2f}"
+
+            # A hang is indistinguishable from slowness except by the job's own
+            # pace, so the threshold is learned rather than declared (D-010).
+            quiet_for = time.perf_counter() - last_event_at
+            if not step_times:
+                if quiet_for > cfg.run.startup_grace_s:
+                    human = (f"{quiet_for:.0f}s" if quiet_for < 120 else f"{quiet_for / 60:.0f} min")
+                    stalled = (f"no first step after {human}; the process is alive "
+                               "but has not started training")
+            else:
+                typical = sorted(step_times)[len(step_times) // 2]
+                limit = max(cfg.run.stall_factor * typical, float(cfg.run.stall_floor_s))
+                if quiet_for > limit:
+                    stalled = (f"no telemetry for {quiet_for:.0f}s at step {result.steps_done}, "
+                               f"against a typical step of {typical:.2f}s")
+
+            if stalled:
+                say(f"[run] {stalled}")
+                say("[run] treating it as hung and killing it")
+                proc.terminate()
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                break
 
             if stopped:
                 say(f"[run] stopping: {stopped}")
@@ -406,17 +446,41 @@ def run_training(
             Attempt(attempt_index, attempt_started_at, exit_code, result.steps_done, time.perf_counter() - t0, tail)
         )
 
+        if stalled and result.hung_reason is None:
+            result.hung_reason = stalled
         if stopped:
             result.stopped_reason = stopped
             break
-        if exit_code == 0:
+        if exit_code == 0 and not stalled:
             break
+
+        made_progress = result.steps_done > start_steps
+        if made_progress:
+            # Healthy running earns the restart budget back. Otherwise three real
+            # hardware glitches spread over twelve hours cost the same as three
+            # instant crashes, which is the wrong shape.
+            restarts_used = 0
+        else:
+            restarts_used += 1
+
+        # A process that never produced one step is not a glitch. It is a recipe
+        # that does not run: a typo, a missing file, a bad import. Retrying it
+        # produces the same failure at machine speed.
+        if not made_progress and zero_progress_streak >= 1:
+            say("[run] two attempts in a row produced no steps at all. This is the job, "
+                "not the machine. Stopping.")
+            break
+        zero_progress_streak = 0 if made_progress else zero_progress_streak + 1
+
         found = latest_checkpoint_dir(ckpt_dir)
-        if attempt_index > cfg.run.max_restarts or not found:
+        if restarts_used >= cfg.run.max_restarts or not found:
             break
+        wait = min(cfg.run.backoff_s * (2 ** max(0, restarts_used - 1)), cfg.run.backoff_cap_s)
         resume = found[1]
         result.steps_done = found[0]
-        say(f"[run] attempt {attempt_index} exited {exit_code}; resuming from {found[1].name}")
+        why = "hung" if stalled else f"exited {exit_code}"
+        say(f"[run] attempt {attempt_index} {why}; waiting {wait:.0f}s, then resuming from {found[1].name}")
+        time.sleep(wait)
 
     result.wall_s = time.perf_counter() - t_run
     result.findings.extend(_judge(cfg, result, ckpt_dir))
@@ -437,6 +501,9 @@ def _judge(cfg: JobConfig, result: RunResult, ckpt_dir: Optional[Path] = None) -
     target = cfg.train.max_steps
     if result.stopped_reason:
         out.append(Finding("run-completed", WARN, f"stopped early: {result.stopped_reason}", PHASE_RUN,
+                           {"steps": result.steps_done, "target": target}))
+    elif result.hung_reason and (target is None or result.steps_done < target):
+        out.append(Finding("run-completed", FAIL, f"hung and was killed: {result.hung_reason}", PHASE_RUN,
                            {"steps": result.steps_done, "target": target}))
     elif last.exit_code == 0 and (target is None or result.steps_done >= target):
         out.append(Finding("run-completed", PASS,

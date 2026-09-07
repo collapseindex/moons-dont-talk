@@ -156,6 +156,73 @@ def _chart(points: list[tuple[int, float]], events: Optional[list[tuple[int, str
 </svg>"""
 
 
+MOON_GRID = 15          # odd, so there is a centre pixel
+MOON_PX = 7             # size of one moon pixel in SVG units
+
+
+def _moon(progress: float, live: bool) -> str:
+    """The run's progress as a moon phase, drawn one pixel at a time.
+
+    New moon at step zero, full moon at the end. It is the logo, it is the
+    name, and it is the one number you want from across the room. A pixel at
+    (x, y) on the unit disc is lit when x >= cos(pi * progress) * sqrt(1 - y^2),
+    which is the real terminator of a waxing moon rather than a bar sliding
+    across a circle."""
+    import math
+
+    p = max(0.0, min(1.0, progress))
+    k = math.cos(math.pi * p)
+    n = MOON_GRID
+    size = n * MOON_PX
+    lit, dark = [], []
+    for row in range(n):
+        for col in range(n):
+            # pixel centre in [-1, 1]
+            x = (col + 0.5) / n * 2 - 1
+            y = (row + 0.5) / n * 2 - 1
+            if x * x + y * y > 1.0:
+                continue
+            rect = (col * MOON_PX, row * MOON_PX)
+            edge = k * math.sqrt(max(0.0, 1 - y * y))
+            (lit if x >= edge else dark).append(rect)
+
+    def draw(cells, cls, stagger):
+        out = []
+        for i, (cx, cy) in enumerate(cells):
+            delay = f' style="animation-delay:{(i % 40) * 18}ms"' if stagger else ""
+            out.append(f'<rect x="{cx}" y="{cy}" width="{MOON_PX}" height="{MOON_PX}" class="{cls}"{delay}/>')
+        return "".join(out)
+
+    pct = f"{p * 100:.0f}%"
+    phase = ("new" if p < 0.02 else "waxing crescent" if p < 0.25 else "first quarter" if p < 0.3
+             else "waxing gibbous" if p < 0.98 else "full")
+    return f"""<svg viewBox="-6 -6 {size + 12} {size + 12}" class="moon{' glow' if live else ''}"
+     role="img" aria-label="run progress {pct}, moon is {phase}">
+  {draw(dark, "px-dark", False)}
+  {draw(lit, "px-lit", True)}
+</svg>"""
+
+
+def _stars(seed: int = 7, count: int = 44) -> str:
+    """A quiet starfield. Deterministic from a seed so the sky does not jump
+    around every time the page rewrites itself mid-run."""
+    import random
+
+    rng = random.Random(seed)
+    out = []
+    for i in range(count):
+        left = rng.uniform(0, 100)
+        top = rng.uniform(0, 100)
+        dur = rng.uniform(2.4, 6.5)
+        delay = rng.uniform(0, 5)
+        dim = rng.choice([1, 1, 1, 2])
+        out.append(
+            f'<i style="left:{left:.2f}%;top:{top:.2f}%;width:{dim}px;height:{dim}px;'
+            f'animation-duration:{dur:.2f}s;animation-delay:{delay:.2f}s"></i>'
+        )
+    return f'<div class="sky" aria-hidden="true">{"".join(out)}</div>'
+
+
 def _stat(label: str, value: str, note: str = "") -> str:
     n = f'<span class="note">{html.escape(note)}</span>' if note else ""
     return f'<div class="stat"><dt>{html.escape(label)}</dt><dd>{html.escape(value)}{n}</dd></div>'
@@ -274,20 +341,26 @@ def render(cfg: "JobConfig", result: "RunResult", live: bool = False) -> str:
 <style>
 :root {{
   --bg:#fbfaf8; --panel:#ffffff; --ink:#1b1a18; --ink2:#57534e; --ink3:#8a837c;
-  --rule:#e7e3dd; --accent:#2f6f6a; --accent-soft:#2f6f6a1f;
+  --rule:#e7e3dd; --accent:#2f6f6a; --accent-soft:#2f6f6a1f; --track:#e7e3dd;
   --pass:#2f6f4f; --warn:#9a6b12; --fail:#a33a2a; --na:#8a837c;
+  --sky:#eef1f4; --star:#8fa3b8; --moon-lit:#3f7f88; --moon-dark:#cfd8de;
+  --moon-glow:#3f7f8833;
 }}
 @media (prefers-color-scheme: dark) {{
   :root:not([data-theme="light"]) {{
     --bg:#14161a; --panel:#1b1e24; --ink:#eceae6; --ink2:#b3aea7; --ink3:#8a847c;
     --rule:#2b2f37; --accent:#6fd3c6; --accent-soft:#6fd3c626;
     --pass:#67c28c; --warn:#e0b155; --fail:#f08a75; --na:#8a847c;
+    --track:#2b2f37; --sky:#0d1017; --star:#cfe6ff;
+    --moon-lit:#dfeaf5; --moon-dark:#1c2129; --moon-glow:#9fd8ff4d;
   }}
 }}
 :root[data-theme="dark"] {{
   --bg:#14161a; --panel:#1b1e24; --ink:#eceae6; --ink2:#b3aea7; --ink3:#8a847c;
   --rule:#2b2f37; --accent:#6fd3c6; --accent-soft:#6fd3c626;
   --pass:#67c28c; --warn:#e0b155; --fail:#f08a75; --na:#8a847c;
+  --track:#2b2f37; --sky:#0d1017; --star:#cfe6ff;
+  --moon-lit:#dfeaf5; --moon-dark:#1c2129; --moon-glow:#9fd8ff4d;
 }}
 * {{ box-sizing:border-box; }}
 body {{
@@ -295,9 +368,31 @@ body {{
   font:15px/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
 }}
 .wrap {{ max-width:1000px; margin:0 auto; padding:32px 20px 64px; }}
-header {{ display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:4px; }}
-h1 {{ font-size:22px; margin:0; letter-spacing:-0.01em; }}
-h1 .moon {{ color:var(--accent); }}
+h1 {{ font-size:22px; margin:0 0 2px; letter-spacing:-0.01em; display:flex;
+     align-items:center; gap:10px; flex-wrap:wrap; }}
+
+/* ---- the sky, the moon, and the one number you want from across the room */
+.hero {{ position:relative; overflow:hidden; border:1px solid var(--rule); border-radius:8px;
+        background:var(--sky); padding:22px 22px 18px; margin-bottom:18px; }}
+.hero-in {{ position:relative; display:flex; align-items:center; gap:22px; flex-wrap:wrap; }}
+.hero-text {{ min-width:200px; }}
+.big {{ font-size:34px; margin:2px 0 4px; letter-spacing:-0.03em; font-variant-numeric:tabular-nums;
+       line-height:1; }}
+.big span {{ font-size:14px; color:var(--ink3); letter-spacing:0; }}
+.sky {{ position:absolute; inset:0; pointer-events:none; }}
+.sky i {{ position:absolute; border-radius:50%; background:var(--star);
+         animation:twinkle 4s ease-in-out infinite; }}
+@keyframes twinkle {{ 0%,100% {{ opacity:.12; transform:scale(.8); }}
+                      50% {{ opacity:.85; transform:scale(1); }} }}
+
+.moon {{ width:132px; height:132px; flex:none; shape-rendering:crispEdges;
+        filter:drop-shadow(0 0 10px var(--moon-glow)); }}
+.moon .px-dark {{ fill:var(--moon-dark); }}
+.moon .px-lit  {{ fill:var(--moon-lit); animation:litup .5s steps(3) both; }}
+.moon.glow {{ animation:breathe 3.6s ease-in-out infinite; }}
+@keyframes litup {{ from {{ opacity:0; }} to {{ opacity:1; }} }}
+@keyframes breathe {{ 0%,100% {{ filter:drop-shadow(0 0 8px var(--moon-glow)); }}
+                      50% {{ filter:drop-shadow(0 0 20px var(--moon-glow)); }} }}
 h2 {{ font-size:15px; text-transform:uppercase; letter-spacing:0.08em; color:var(--ink2);
      margin:36px 0 10px; font-weight:600; }}
 h3 {{ font-size:13px; text-transform:uppercase; letter-spacing:0.06em; color:var(--ink3);
@@ -305,29 +400,46 @@ h3 {{ font-size:13px; text-transform:uppercase; letter-spacing:0.06em; color:var
 .sub {{ color:var(--ink2); margin:2px 0 0; font-size:13px; }}
 .lede {{ color:var(--ink2); font-size:13px; margin:0 0 10px; }}
 .live {{ background:var(--accent); color:var(--bg); font-size:11px; font-weight:700;
-        letter-spacing:0.1em; padding:2px 7px; border-radius:3px; }}
+        letter-spacing:0.1em; padding:2px 7px; border-radius:3px;
+        animation:blip 1.6s steps(2) infinite; }}
+@keyframes blip {{ 0%,60% {{ opacity:1; }} 61%,100% {{ opacity:.45; }} }}
 .verdict {{ display:inline-block; font-weight:700; letter-spacing:0.06em; font-size:12px;
            padding:3px 9px; border-radius:3px; border:1px solid currentColor; }}
 .verdict.PASS {{ color:var(--pass); }} .verdict.WARN {{ color:var(--warn); }} .verdict.FAIL {{ color:var(--fail); }}
 .stats {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1px;
          background:var(--rule); border:1px solid var(--rule); border-radius:6px;
          overflow:hidden; margin:18px 0 0; }}
-.stat {{ background:var(--panel); padding:12px 14px; margin:0; }}
+.stat {{ background:var(--panel); padding:12px 14px; margin:0;
+         animation:rise .45s ease-out both; }}
+.stat:nth-child(2) {{ animation-delay:.05s; }} .stat:nth-child(3) {{ animation-delay:.1s; }}
+.stat:nth-child(4) {{ animation-delay:.15s; }} .stat:nth-child(5) {{ animation-delay:.2s; }}
+@keyframes rise {{ from {{ opacity:0; transform:translateY(6px); }} }}
 .stat dt {{ font-size:11px; text-transform:uppercase; letter-spacing:0.07em; color:var(--ink3); }}
 .stat dd {{ margin:3px 0 0; font-size:20px; font-variant-numeric:tabular-nums; letter-spacing:-0.02em; }}
 .stat .note {{ display:block; font-size:12px; color:var(--ink3); letter-spacing:0; }}
-.bar {{ height:4px; background:var(--rule); border-radius:2px; margin-top:14px; overflow:hidden; }}
-.bar span {{ display:block; height:100%; background:var(--accent); }}
+.bar {{ position:relative; height:10px; background:var(--track); border-radius:2px;
+        margin-top:16px; overflow:hidden; image-rendering:pixelated; }}
+.bar span {{ display:block; height:100%; background:var(--accent);
+            background-image:linear-gradient(90deg,transparent 0 6px,rgba(255,255,255,.22) 6px 8px);
+            background-size:8px 100%; animation:crawl 1.1s linear infinite, fill 1s ease-out both; }}
+@keyframes crawl {{ to {{ background-position:8px 0; }} }}
+@keyframes fill {{ from {{ transform:scaleX(0); transform-origin:left; }} }}
 .panel {{ background:var(--panel); border:1px solid var(--rule); border-radius:6px; padding:14px; margin-top:10px;
          overflow-x:auto; }}
 .chart {{ width:100%; height:auto; display:block; min-width:520px; }}
 .chart .grid {{ stroke:var(--rule); stroke-width:1; }}
-.chart .line {{ fill:none; stroke:var(--accent); stroke-width:2; stroke-linejoin:round; }}
+.chart .line {{ fill:none; stroke:var(--accent); stroke-width:2; stroke-linejoin:round;
+                stroke-dasharray:4000; stroke-dashoffset:4000; animation:draw 1.4s ease-out forwards; }}
+@keyframes draw {{ to {{ stroke-dashoffset:0; }} }}
 .chart .area {{ fill:var(--accent-soft); stroke:none; }}
-.chart .head {{ fill:var(--accent); }}
+.chart .head {{ fill:var(--accent); animation:pop .3s steps(3) 1.3s both, pulse 2.2s ease-in-out 1.6s infinite; }}
+@keyframes pop {{ from {{ r:0; }} to {{ r:4; }} }}
+@keyframes pulse {{ 0%,100% {{ opacity:1; }} 50% {{ opacity:.35; }} }}
 .chart .hit {{ fill:transparent; }}
 .chart .mark-restart {{ stroke:var(--fail); stroke-width:1.5; stroke-dasharray:3 3; }}
-.chart .mark-ckpt {{ stroke:var(--ink3); stroke-width:1; stroke-dasharray:1 5; opacity:0.6; }}
+.chart .mark-ckpt {{ stroke:var(--ink3); stroke-width:1; stroke-dasharray:1 5;
+                     opacity:0; animation:fadein .4s ease-out 1.2s forwards; }}
+@keyframes fadein {{ to {{ opacity:.6; }} }}
 .chart .ytick {{ fill:var(--ink3); font-size:11px; text-anchor:end; font-variant-numeric:tabular-nums; }}
 .chart .xtick {{ fill:var(--ink3); font-size:11px; text-anchor:middle; font-variant-numeric:tabular-nums; }}
 table.checks {{ width:100%; border-collapse:collapse; font-size:13px; }}
@@ -351,19 +463,30 @@ code {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px;
        background:var(--accent-soft); padding:1px 5px; border-radius:3px; }}
 footer {{ margin-top:40px; padding-top:14px; border-top:1px solid var(--rule);
          color:var(--ink3); font-size:12px; }}
+@media (prefers-reduced-motion: reduce) {{
+  *, *::before, *::after {{ animation:none !important; transition:none !important; }}
+  .chart .line {{ stroke-dashoffset:0; }}
+  .chart .mark-ckpt {{ opacity:.6; }}
+  .moon .px-lit, .stat {{ opacity:1; }}
+}}
 </style>
 </head>
 <body>
 <div class="wrap">
-<header>
-  <h1><span class="moon">&#9789;</span> {html.escape(name)}</h1>
-  <span class="verdict {v}">{v}</span>
-  {badge}
-</header>
-<p class="sub">{html.escape(cov_line)}</p>
+<div class="hero">
+  {_stars()}
+  <div class="hero-in">
+    {_moon(pct / 100 if target else (1.0 if done else 0.0), live)}
+    <div class="hero-text">
+      <h1>{html.escape(name)} <span class="verdict {v}">{v}</span> {badge}</h1>
+      <p class="big">{done:,}{f" / {target:,}" if target else ""} <span>steps</span></p>
+      <p class="sub">{html.escape(cov_line)}</p>
+    </div>
+  </div>
+  {bar}
+</div>
 
 <dl class="stats">{''.join(stats)}</dl>
-{bar}
 {stopped}
 
 <h2>Loss</h2>

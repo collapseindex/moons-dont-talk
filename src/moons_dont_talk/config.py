@@ -38,6 +38,14 @@ DEFAULT_CANARY_WARMUP_STEPS = 2
 # A supervised run relaunches from the last checkpoint this many times before
 # it gives up, which is the preempted-GPU case rather than a broken recipe.
 DEFAULT_MAX_RESTARTS = 3
+# A hung run looks exactly like a slow one, so "stalled" is defined against the
+# job's own measured step time rather than a fixed number. Floors matter because
+# the first steps include compilation and cache warming.
+DEFAULT_STALL_FACTOR = 8.0
+DEFAULT_STALL_FLOOR_S = 300
+DEFAULT_STARTUP_GRACE_S = 900
+DEFAULT_BACKOFF_S = 10.0
+DEFAULT_BACKOFF_CAP_S = 300.0
 DEFAULT_DASHBOARD_EVERY_S = 10.0
 DEFAULT_SEED = 0
 # Approximate tokens per whitespace word when no tokenizer is available.
@@ -111,6 +119,11 @@ class RunSpec:
 
     max_restarts: int = DEFAULT_MAX_RESTARTS
     resume: bool = True
+    stall_factor: float = DEFAULT_STALL_FACTOR      # stalled after this many typical steps of silence
+    stall_floor_s: int = DEFAULT_STALL_FLOOR_S      # never call it stalled sooner than this
+    startup_grace_s: int = DEFAULT_STARTUP_GRACE_S  # alive but no first step yet
+    backoff_s: float = DEFAULT_BACKOFF_S            # wait before the first restart, then double
+    backoff_cap_s: float = DEFAULT_BACKOFF_CAP_S
     keep_last: int = 0  # 0 keeps every checkpoint
     seed: int = DEFAULT_SEED
     checkpoint_dir: Optional[str] = None  # default: <output_dir>/mdt/run/ckpt
@@ -296,6 +309,9 @@ canary:
 run:                      # `mdt run`, the supervised full-length run
   max_restarts: 3         # relaunch from the last checkpoint after a crash
   resume: true            # pick up an existing checkpoint instead of starting over
+  stall_factor: 8         # silence for 8x the typical step time means hung, not slow
+  startup_grace_s: 900    # alive but not one step yet: still loading, or wedged
+  backoff_s: 10           # wait before restarting, doubling each time
   keep_last: 0            # 0 keeps every checkpoint; 3 keeps the last three
   seed: 0
   dashboard_every_s: 10

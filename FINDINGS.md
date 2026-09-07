@@ -231,8 +231,8 @@ silently skipped.
 Regression: `tests/test_run.py::test_a_half_written_checkpoint_is_not_resumable`.
 
 ### D-010
-**`mdt run` has no stall timeout**
-`run.run_training` · 2026-09-07 · open
+**`mdt run` had no stall timeout**
+`run.run_training` · 2026-09-07 · fixed
 
 The canary has `canary.timeout_s`. The supervised run has nothing equivalent:
 the poll loop waits on `proc.poll()` forever. A recipe that deadlocks, blocks
@@ -243,10 +243,25 @@ The budget check does eventually stop it when `max_hours` or `max_cost_usd` is
 set, which is a backstop rather than a fix, and neither is required. A run with
 no budget declared hangs indefinitely.
 
-Open because the remedy is a policy question rather than a code question: what
-counts as stalled depends on the step time of the job, and a fixed timeout
-would fire on any recipe with a long first step. Recorded before it is fixed so
-the gap is on the record while it exists.
+The remedy was a policy question rather than a code question: what counts as
+stalled depends on the step time of the job, and a fixed timeout fires on any
+recipe with a long first step.
+
+Fixed by learning the threshold instead of declaring it. The supervisor keeps a
+rolling median of the last fifty step intervals and calls the run hung after
+`run.stall_factor` times that, never sooner than `run.stall_floor_s`. Before the
+first step there is no pace to compare against, so a separate
+`run.startup_grace_s` covers "alive but has not started training", which is a
+different fault with a different cause and gets a different message.
+
+A hung process is terminated, then killed if it does not go, and counted as a
+restartable failure. Regression:
+`tests/test_run.py::test_a_hung_recipe_is_killed_instead_of_polled_forever`,
+which trains five quick steps and then sleeps for an hour.
+
+Two off-by-one defects surfaced while testing it, both fixed: `max_restarts: 0`
+still permitted one restart, and a repeated hang after a resume overwrote the
+first hang's message, which was the informative one.
 
 ### D-011
 **The gate reported an effective batch size the runner did not deliver**

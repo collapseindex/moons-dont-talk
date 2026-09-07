@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 from moons_dont_talk import Ctx, Recipe
@@ -83,6 +84,19 @@ class AlwaysCrashes(Counter):
 
     def train_step(self, ctx: Ctx, batch) -> float:
         raise RuntimeError("this recipe is broken on purpose")
+
+
+class Hangs(Counter):
+    """Trains a few steps at a normal pace, then stops responding forever.
+    A hung run is indistinguishable from a slow one except by the job's own
+    pace, which is what the stall detector is for."""
+
+    def train_step(self, ctx: Ctx, batch) -> float:
+        if ctx.step + 1 > int(ctx.get("hang_after", 5)):
+            while True:
+                time.sleep(3600)
+        time.sleep(float(ctx.get("step_sleep", 0.02)))
+        return super().train_step(ctx, batch)
 
 
 class NoBatches(Counter):
