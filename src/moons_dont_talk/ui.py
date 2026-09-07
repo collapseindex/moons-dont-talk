@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__
 from .approval import APPROVED, NOT_IMPORTED, approve, status as approval_status, summarise
+from .data import apply_edits, dinostomp_available, hf_fetch, hf_splits, stomp
 from .theme import MOON_CSS, REDUCED_MOTION, TOKENS, base_css, font_css, moon_svg, stars
 
 HOST = "127.0.0.1"
@@ -497,6 +498,16 @@ td.mono, .mono {{ font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospa
    background-image:linear-gradient(90deg,transparent 0 6px,rgba(255,255,255,.22) 6px 8px);
    background-size:8px 100%; animation:crawl 1.1s linear infinite; }}
 @keyframes crawl {{ to {{ background-position:8px 0; }} }}
+.tabs {{ display:flex; gap:6px; margin-bottom:14px; }}
+.tab {{ background:transparent; color:var(--ink2); border:1px solid var(--rule);
+       padding:7px 14px; font-size:13px; }}
+.tab.on {{ background:var(--accent); color:var(--bg); border-color:var(--accent); }}
+table.edit td, table.edit th {{ white-space:nowrap; }}
+table.edit td.drop, table.edit th.drop {{ width:44px; text-align:center; }}
+input.cell {{ padding:4px 6px; font-size:12.5px; min-width:90px; max-width:280px;
+             border:1px solid transparent; background:transparent; }}
+input.cell:hover {{ border-color:var(--rule); }}
+input.cell:focus {{ border-color:var(--accent); background:var(--bg); }}
 table.models td {{ vertical-align:middle; }}
 tr.click {{ cursor:pointer; }}
 tr.click:hover td {{ background:var(--accent-soft); }}
@@ -544,34 +555,107 @@ pre {{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; white-
 
 def page_dataset(s: Session) -> str:
     d = s.dataset
+    have = bool(d.get("ok"))
+    path_val = html.escape(str(d.get("path", "")))
+    ok, dino_note = dinostomp_available()
+    dino_btn = ('<button class="ghost" onclick="battery()">Run the full battery</button>'
+                if ok else "")
+    dino_line = (f'<span class="note" style="margin-left:10px">{html.escape(dino_note)}</span>'
+                 if ok else
+                 f'<p class="note">{html.escape(dino_note)}</p>')
+
     body = f"""<h1>1 · Dataset</h1>
-<p class="lede">Point at a file on this machine. Nothing is uploaded: mdt reads the path
-you give it, in place. JSONL, NDJSON, CSV and TSV are read directly.</p>
+<p class="lede">A dataset is a file on this machine. Point at one, or pull one down from
+Hugging Face and it becomes a file on this machine too. Nothing is uploaded anywhere.</p>
+
 <div class="panel">
-  <label for="p">Path to the dataset</label>
-  <div class="row" style="grid-template-columns:1fr auto">
-    <input id="p" placeholder="data/train.jsonl" value="{html.escape(str(d.get('path', '')))}">
-    <button onclick="inspect()">Look at it</button>
+  <div class="tabs">
+    <button class="tab on" id="t-local" onclick="tab('local')">A file here</button>
+    <button class="tab" id="t-hf" onclick="tab('hf')">Hugging Face</button>
   </div>
-  <p class="note">A Hugging Face dataset id fetches over the network, which is the one
-  outbound request this app makes, and only when you ask for it. Not wired up yet.</p>
+
+  <div id="pane-local">
+    <label for="p">Path to the dataset</label>
+    <div class="row" style="grid-template-columns:1fr auto">
+      <input id="p" placeholder="data/train.jsonl" value="{path_val}">
+      <button onclick="inspect()">Look at it</button>
+    </div>
+    <p class="note">JSONL, NDJSON, CSV and TSV are read directly, in place.</p>
+  </div>
+
+  <div id="pane-hf" style="display:none">
+    <div class="row" style="grid-template-columns:1fr auto">
+      <div><label for="hfid">Dataset id</label>
+        <input id="hfid" placeholder="stanfordnlp/imdb"></div>
+      <div style="align-self:end"><button onclick="splits()">Find the splits</button></div>
+    </div>
+    <div id="hfsplits"></div>
+    <p class="note"><b>This is the one outbound request the app makes</b>, and only when you
+    ask for it. The rows are written to a local file and everything after that treats it as
+    what it is: a file here.</p>
+  </div>
 </div>
-<div id="out"></div>
+
+<div id="out">{"" if have else ""}</div>
+
 <script>
+let LAST = null;          // the rows as loaded, so edits can be described against them
+let EDITS = {{delete: new Set(), set: {{}}}};
+
+function tab(which) {{
+  document.getElementById('pane-local').style.display = which === 'local' ? 'block' : 'none';
+  document.getElementById('pane-hf').style.display = which === 'hf' ? 'block' : 'none';
+  document.getElementById('t-local').className = 'tab' + (which === 'local' ? ' on' : '');
+  document.getElementById('t-hf').className = 'tab' + (which === 'hf' ? ' on' : '');
+}}
+
+async function splits() {{
+  const id = v('hfid');
+  if (!id) return;
+  const el = document.getElementById('hfsplits');
+  el.innerHTML = '<p class="note">asking Hugging Face…</p>';
+  const j = await post('/api/hf/splits', {{dataset: id}});
+  if (!j.ok) {{ el.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }}
+  let opts = '';
+  for (const sp of j.splits) opts += '<option value="' + esc(sp.config) + '|' + esc(sp.split)
+    + '">' + esc(sp.config) + ' · ' + esc(sp.split) + '</option>';
+  el.innerHTML = '<div class="row" style="grid-template-columns:2fr 1fr auto;margin-top:10px">'
+    + '<div><label>Split</label><select id="hfsplit">' + opts + '</select></div>'
+    + '<div><label for="hfn">Rows</label><input id="hfn" type="number" value="500"></div>'
+    + '<div style="align-self:end"><button onclick="grab()">Download</button></div></div>';
+}}
+
+async function grab() {{
+  const sel = document.getElementById('hfsplit').value.split('|');
+  const out = document.getElementById('out');
+  out.innerHTML = '<div class="panel">Downloading…</div>';
+  const j = await post('/api/hf/fetch', {{dataset: v('hfid'), config: sel[0], split: sel[1],
+                                          n: +v('hfn')}});
+  if (!j.ok) {{ out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }}
+  document.getElementById('p').value = j.rel;
+  tab('local');
+  inspect();
+}}
+
 async function inspect() {{
-  const path = document.getElementById('p').value.trim();
+  const path = v('p');
   if (!path) return;
   const out = document.getElementById('out');
   out.innerHTML = '<div class="panel">Reading…</div>';
-  const r = await fetch('/api/dataset', {{method:'POST', headers:{{'content-type':'application/json'}},
-                                          body: JSON.stringify({{path}})}});
-  const j = await r.json();
+  const j = await post('/api/dataset', {{path}});
   if (!j.ok) {{ out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }}
+  LAST = j;
+  EDITS = {{delete: new Set(), set: {{}}}};
+  render();
+}}
+
+function render() {{
+  const j = LAST;
   let h = '<h2>What is in it</h2><div class="panel"><div class="row">'
     + stat('Rows', j.rows_seen.toLocaleString() + (j.exact_count ? '' : '+'))
     + stat('Columns', j.columns.length)
-    + stat('Size', (j.bytes/1048576).toFixed(2) + ' MB')
-    + '</div></div>';
+    + stat('Size', (j.bytes/1048576).toFixed(2) + ' MB') + '</div></div>';
+
   if (j.distributions && j.distributions.length) {{
     h += '<h2>Classes</h2>';
     for (const d of j.distributions) {{
@@ -579,38 +663,121 @@ async function inspect() {{
         + '<span class="note">' + d.distinct + ' distinct'
         + (d.counted < j.rows_seen ? ' · counted over ' + d.counted.toLocaleString() + ' rows' : '')
         + '</span></div>';
-      for (const v of d.values) {{
-        h += '<div class="dist"><span class="k" title="' + esc(v.value) + '">'
-          + esc(v.value === '' ? '(empty)' : v.value) + '</span>'
-          + '<span class="track"><i style="width:' + (v.rel*100).toFixed(2) + '%"></i></span>'
-          + '<span class="v">' + v.pct.toFixed(1) + '%</span>'
-          + '<span class="n">' + v.count.toLocaleString() + '</span></div>';
+      for (const val of d.values) {{
+        h += '<div class="dist"><span class="k" title="' + esc(val.value) + '">'
+          + esc(val.value === '' ? '(empty)' : val.value) + '</span>'
+          + '<span class="track"><i style="width:' + (val.rel*100).toFixed(2) + '%"></i></span>'
+          + '<span class="v">' + val.pct.toFixed(1) + '%</span>'
+          + '<span class="n">' + val.count.toLocaleString() + '</span></div>';
       }}
       h += '</div>';
     }}
   }}
-  h += '<h2>Checks</h2><div class="panel"><table><tbody>';
+
+  h += '<h2>Quick checks</h2><div class="panel"><table><tbody>';
   for (const c of j.checks) h += '<tr><td class="st ' + c.status + '"><span class="dot"></span>'
     + c.status + '</td><td class="mono">' + esc(c.check) + '</td><td>' + esc(c.detail) + '</td></tr>';
-  h += '</tbody></table></div>';
-  h += '<h2>First ' + j.preview.length + ' rows</h2><div class="panel"><table><thead><tr>';
+  h += '</tbody></table><p style="margin:12px 0 0">{dino_btn}{dino_line}</p>'
+    + '<div id="battery"></div></div>';
+
+  h += '<h2>First ' + j.preview.length + ' rows</h2>'
+    + '<p class="lede">Change a value or tick a row to drop it. Saving writes a <b>new</b> file '
+    + 'and leaves this one alone, because a receipt fingerprints the data behind a run.</p>'
+    + '<div class="panel"><table class="edit"><thead><tr><th class="drop">drop</th><th>#</th>';
   for (const c of j.columns) h += '<th>' + esc(c) + '</th>';
   h += '</tr></thead><tbody>';
-  for (const row of j.preview) {{
-    h += '<tr>';
+  for (let i = 0; i < j.preview.length; i++) {{
+    const row = j.preview[i];
+    h += '<tr id="r' + i + '"><td class="drop"><input type="checkbox" onchange="drop(' + i + ',this)">'
+      + '</td><td class="note">' + i + '</td>';
     for (const c of j.columns) {{
-      let v = row[c]; if (v === undefined) v = '';
-      if (typeof v === 'object') v = JSON.stringify(v);
-      h += '<td title="' + esc(String(v)) + '">' + esc(String(v).slice(0,160)) + '</td>';
+      let val = row[c]; if (val === undefined) val = '';
+      const isObj = (typeof val === 'object' && val !== null);
+      if (isObj) h += '<td class="mono note" title="nested value, not editable here">'
+        + esc(JSON.stringify(val).slice(0,80)) + '</td>';
+      else h += '<td><input class="cell" value="' + esc(String(val)) + '" '
+        + 'oninput="edit(' + i + ',\'' + esc(c) + '\',this.value)"></td>';
     }}
     h += '</tr>';
   }}
-  h += '</tbody></table></div><p><a href="/setup"><button>Next: pick a model →</button></a></p>';
-  out.innerHTML = h;
+  h += '</tbody></table></div>';
+  h += '<div class="panel" id="savebar" style="display:none">'
+    + '<div class="row" style="grid-template-columns:1fr auto auto;align-items:end">'
+    + '<div><label for="dest">Save the edited copy as</label>'
+    + '<input id="dest" value="' + esc(suggest(j.path)) + '"></div>'
+    + '<button onclick="save()">Save a new file</button>'
+    + '<button class="ghost" onclick="reset()">Discard edits</button></div>'
+    + '<p class="note" id="editnote"></p></div>';
+  h += '<p><a href="/setup"><button>Next: pick a model →</button></a></p>';
+  document.getElementById('out').innerHTML = h;
+}}
+
+function suggest(p) {{
+  const dot = p.lastIndexOf('.');
+  const base = dot > 0 ? p.slice(0, dot) : p;
+  const ext = dot > 0 ? p.slice(dot) : '';
+  return base.split(/[\\\\/]/).pop() + '.edited' + ext;
+}}
+function drop(i, box) {{
+  if (box.checked) EDITS.delete.add(i); else EDITS.delete.delete(i);
+  document.getElementById('r' + i).style.opacity = box.checked ? '.35' : '1';
+  touched();
+}}
+function edit(i, col, value) {{
+  EDITS.set[i] = EDITS.set[i] || {{}};
+  EDITS.set[i][col] = value;
+  touched();
+}}
+function touched() {{
+  const n = EDITS.delete.size, m = Object.keys(EDITS.set).length;
+  document.getElementById('savebar').style.display = (n || m) ? 'block' : 'none';
+  document.getElementById('editnote').textContent =
+    n + ' row(s) dropped, ' + m + ' row(s) changed. The original file is not modified.';
+}}
+function reset() {{ EDITS = {{delete: new Set(), set: {{}}}}; render(); }}
+
+async function save() {{
+  const j = await post('/api/dataset/edit', {{
+    source: LAST.path, dest: v('dest'),
+    edits: {{delete: [...EDITS.delete], set: EDITS.set}}
+  }});
+  const note = document.getElementById('editnote');
+  if (!j.ok) {{ note.innerHTML = '<span class="FAIL">' + esc(j.error) + '</span>'; return; }}
+  note.innerHTML = 'wrote <span class="mono">' + esc(j.path) + '</span>: ' + j.kept
+    + ' rows kept, ' + j.removed + ' dropped, ' + j.changed + ' changed. Loading it…';
+  document.getElementById('p').value = j.rel;
+  setTimeout(inspect, 400);
+}}
+
+async function battery() {{
+  const el = document.getElementById('battery');
+  el.innerHTML = '<p class="note">running the battery…</p>';
+  const j = await post('/api/dataset/stomp', {{path: LAST.path}});
+  if (!j.ok) {{ el.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }}
+  const c = j.counts || {{}};
+  let h = '<h3 class="chart-h">' + j.total + ' checks · ' + (c.fail||0) + ' fail, '
+    + (c.warn||0) + ' warn, ' + (c.pass||0) + ' pass, ' + ((c['n/a']||0)) + ' n/a</h3>'
+    + '<table><tbody>';
+  const cls = {{fail:'FAIL', warn:'WARN', pass:'PASS'}};
+  for (const f of j.findings) {{
+    if (f.level === 'n/a' || f.level === 'unavailable') continue;
+    h += '<tr><td class="st ' + (cls[f.level] || 'NA') + '"><span class="dot"></span>'
+      + f.level + '</td><td class="mono">' + esc(f.slug) + '</td><td>' + esc(f.detail) + '</td></tr>';
+  }}
+  h += '</tbody></table><p class="note">Only the checks that had something to say are listed; '
+    + ((c['n/a']||0)) + ' did not apply to this file.</p>';
+  el.innerHTML = h;
+}}
+
+async function post(url, body) {{
+  const r = await fetch(url, {{method:'POST', headers:{{'content-type':'application/json'}},
+                              body: JSON.stringify(body)}});
+  return await r.json();
 }}
 function stat(k,v) {{ return '<div><label>'+k+'</label><div class="big" style="font-size:24px">'+v+'</div></div>'; }}
-function esc(x) {{ return String(x).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}})[c]); }}
-{"inspect();" if d.get("path") else ""}
+function v(id) {{ const e = document.getElementById(id); return e ? e.value.trim() : ''; }}
+function esc(x) {{ return String(x).replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]); }}
+{"inspect();" if have else ""}
 </script>"""
     return layout("dataset", body, s)
 
@@ -1411,6 +1578,57 @@ class Handler(BaseHTTPRequestHandler):
                     s.dataset = info
                 return self.json_out(info)
 
+            if path == "/api/hf/splits":
+                name = str(self.read_json().get("dataset", "")).strip()
+                if not name:
+                    return self.json_out({"ok": False, "error": "give a dataset id"}, 400)
+                return self.json_out(hf_splits(name))
+
+            if path == "/api/hf/fetch":
+                body = self.read_json()
+                name = str(body.get("dataset", "")).strip()
+                config = str(body.get("config", "") or "default")
+                split = str(body.get("split", "") or "train")
+                if not name:
+                    return self.json_out({"ok": False, "error": "give a dataset id"}, 400)
+                # a downloaded dataset lands in the working directory as a plain
+                # file, because that is all it is once it is here
+                safe = "".join(ch if ch.isalnum() or ch in "-._" else "-"
+                               for ch in f"{name}-{config}-{split}")
+                dest = s.work_dir / "data" / f"{safe}.jsonl"
+                res = hf_fetch(name, config, split, int(body.get("n") or 500), dest)
+                if res.get("ok"):
+                    try:
+                        res["rel"] = str(Path(res["path"]).relative_to(s.work_dir))
+                    except ValueError:
+                        res["rel"] = res["path"]
+                return self.json_out(res)
+
+            if path == "/api/dataset/stomp":
+                p = self._resolve(s, str(self.read_json().get("path", "")))
+                if p is None:
+                    return self.json_out({"ok": False, "error": "no such file"}, 400)
+                return self.json_out(stomp(p))
+
+            if path == "/api/dataset/edit":
+                body = self.read_json()
+                src = self._resolve(s, str(body.get("source", "")))
+                if src is None:
+                    return self.json_out({"ok": False, "error": "no such source file"}, 400)
+                raw_dest = str(body.get("dest", "")).strip()
+                if not raw_dest:
+                    return self.json_out({"ok": False, "error": "give the new file a name"}, 400)
+                dest = Path(raw_dest)
+                if not dest.is_absolute():
+                    dest = src.parent / dest
+                res = apply_edits(src, body.get("edits") or {}, dest)
+                if res.get("ok"):
+                    try:
+                        res["rel"] = str(Path(res["path"]).relative_to(s.work_dir))
+                    except ValueError:
+                        res["rel"] = res["path"]
+                return self.json_out(res)
+
             if path == "/api/config":
                 body = self.read_json()
                 cfg = build_config(body, s.work_dir)
@@ -1461,6 +1679,16 @@ class Handler(BaseHTTPRequestHandler):
         self.json_out({"ok": False, "error": "no such route"}, 404)
 
     # ---- actions
+    def _resolve(self, s: Session, raw: str) -> Optional[Path]:
+        """A path from the page, made absolute against the working directory."""
+        raw = raw.strip()
+        if not raw:
+            return None
+        p = Path(raw)
+        if not p.is_absolute():
+            p = s.work_dir / p
+        return p if p.exists() and p.is_file() else None
+
     def start_gate(self, s: Session, full: bool) -> dict[str, Any]:
         """The full gate launches the trainer, so it runs on a thread and the
         page polls. The quick pass is fast but takes the same road, because two

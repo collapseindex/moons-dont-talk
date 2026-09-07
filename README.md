@@ -148,7 +148,7 @@ Five stages in a sidebar, in the order the work happens:
 
 | | stage | what it does |
 |---|---|---|
-| 1 | **Dataset** | point at a JSONL, NDJSON, CSV or TSV file; see the rows, the columns, the class balance and the cheap checks |
+| 1 | **Dataset** | point at a file or pull one from Hugging Face; see the rows, the columns and the class balance; edit rows; run the full dinostomp battery |
 | 2 | **Setup** | picks a trainer from the ones in your directory, a model from Hugging Face or a local path, the numbers and the budget; writes `mdt.yaml`. Becomes a **review screen** when somebody else wrote the config |
 | 3 | **Preflight** | a quick pass over data, config and machine, or the full gate that launches your trainer for a few real steps, proves the checkpoint restores in a fresh process, and issues a receipt |
 | 4 | **Training** | the run, live: the moon, the loss curve, gradient norm, the checkpoints as they land, and a stop button |
@@ -198,6 +198,37 @@ rather than implying more.
 The review screen deliberately does not let you edit while approving. If the
 reviewer can change the numbers in the same motion as accepting them, the
 approval stops meaning "I read this".
+
+### The dataset stage, in detail
+
+**Hugging Face.** Give a dataset id, pick a config and split, choose how many
+rows. It writes a local JSONL and everything after that treats it as what it is:
+a file on your machine. This is the one outbound request the app makes, and only
+when you ask for it by name.
+
+**Editing.** Change a value or tick a row to drop it, then save. **The edit
+writes a new file and leaves the original alone.** That is not politeness: a
+receipt fingerprints the data behind a run, so rewriting a file in place would
+leave finished receipts describing a dataset that no longer exists, with nothing
+saying so. A row that does not parse is copied through untouched rather than
+quietly lost.
+
+**The real checks.** mdt's own dataset checks are the cheap ones: rows, columns,
+parse errors, class balance. The hundred-check battery is
+[dinostomp](https://github.com/collapseindex/dinostomp)'s job and mdt does not
+reimplement any of it. It is an **optional import**: present, the button runs it
+and shows duplicates, leakage, conflicting keys and the rest; absent, the page
+says the battery did not run. It never reads as a pass.
+
+dinostomp is **not on PyPI**, so install it from a checkout:
+
+```bash
+pip install -e path/to/dinostomp
+```
+
+One trap worth knowing: an editable install keeps reporting whatever version it
+was installed at, so `importlib.metadata` can be several versions stale. mdt
+reads the version out of the source tree instead.
 
 **What the server promises**, stated precisely because "no network calls" was
 the old wording and an app cannot keep it:

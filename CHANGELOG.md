@@ -1,5 +1,23 @@
 # Changelog
 
+### v0.9.0 (2026-09-07)
+
+The dataset stage does the three things it was standing in for.
+
+- **Hugging Face**: list a dataset's configs and splits, then pull rows into a
+  local JSONL, paged past the rows API's 100-row cap. Written as it goes, so a
+  fetch that dies leaves a shorter file rather than a corrupt one. The one
+  outbound request the app makes, and only on request.
+- **Row editing**: change values, drop rows, save. The edit writes a **new file**
+  and never touches the original, because a receipt fingerprints the data behind
+  a run. Rows that do not parse are copied through rather than silently dropped.
+  CSV keeps its header and column order.
+- **dinostomp**, as an optional import rather than a dependency. When it is
+  importable the full battery runs and its findings are shown; when it is not,
+  the page says the battery did not run. A check that did not run must never
+  read as a check that passed.
+- `data.py` holds all three. mdt still depends on nothing but PyYAML.
+
 ### v0.8.0 (2026-09-07)
 
 - **Models**: a tracker for everything trained in a directory, built by scanning
