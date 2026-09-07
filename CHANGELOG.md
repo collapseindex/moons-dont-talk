@@ -1,5 +1,30 @@
 # Changelog
 
+### v0.7.0 (2026-09-07)
+
+The five stages filled in.
+
+- **Preflight** offers two depths. The quick pass reads data, config and machine.
+  The full gate also launches your trainer for a few real steps, writes a
+  checkpoint, restores it in a fresh process and projects the cost, then issues a
+  receipt. Results are grouped by phase, so a reader can see what kind of check
+  each one is. It runs on a thread and the page polls, because the full gate
+  starts a process.
+- **Training** draws the loss curve live, with gradient norm and learning rate
+  when the trainer reports them, using the same renderer as the dashboard so the
+  picture during the run and the picture in the receipt are the same picture.
+  Checkpoints appear as they land, marked complete or unfinished. There is a
+  **stop button**: `run_training` takes a `should_stop` hook, and asking to stop
+  ends the run WARN with the last checkpoint intact, because deciding to stop is
+  not a failure.
+- **Setup** lists the trainers in your directory, found by parsing the files
+  rather than importing them, and offers Hugging Face, a local path, an API
+  endpoint, or nothing at all as the model source.
+- **After** shows what it cost as wall time, seconds per step and dollars,
+  every checkpoint on disk with its size and whether the save completed, and a
+  button that re-derives the receipt and reports VALID, STALE, INVALID or
+  TAMPERED.
+
 ### v0.6.0 (2026-09-07)
 
 - **Class distribution** in the dataset stage: every column that looks like a

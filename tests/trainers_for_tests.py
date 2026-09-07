@@ -78,6 +78,14 @@ class Recorder(Counter):
         return self.value
 
 
+class Slow(Counter):
+    """Steps slowly enough that a person, or a test, can press stop mid-run."""
+
+    def train_step(self, ctx: Ctx, batch) -> float:
+        time.sleep(float(ctx.get("step_sleep", 0.05)))
+        return super().train_step(ctx, batch)
+
+
 class AlwaysCrashes(Counter):
     """Never gets past its first step. The run should give up after the
     configured number of restarts rather than looping forever."""

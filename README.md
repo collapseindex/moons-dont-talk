@@ -149,10 +149,16 @@ Five stages in a sidebar, in the order the work happens:
 | | stage | what it does |
 |---|---|---|
 | 1 | **Dataset** | point at a JSONL, NDJSON, CSV or TSV file; see the rows, the columns, the class balance and the cheap checks |
-| 2 | **Setup** | the trainer, the model, the numbers and the budget; writes `mdt.yaml`. Becomes a **review screen** when somebody else wrote the config |
-| 3 | **Preflight** | the gate, before anything expensive starts |
-| 4 | **Training** | the run, live, with the moon |
-| 5 | **After** | the receipt, the dashboard, what to do next |
+| 2 | **Setup** | picks a trainer from the ones in your directory, a model from Hugging Face or a local path, the numbers and the budget; writes `mdt.yaml`. Becomes a **review screen** when somebody else wrote the config |
+| 3 | **Preflight** | a quick pass over data, config and machine, or the full gate that launches your trainer for a few real steps, proves the checkpoint restores in a fresh process, and issues a receipt |
+| 4 | **Training** | the run, live: the moon, the loss curve, gradient norm, the checkpoints as they land, and a stop button |
+| 5 | **After** | what it cost, the checkpoints on disk, every check, and a button that re-derives the receipt |
+
+Trainers in the sidebar's directory are found by **reading the files, never
+importing them**. Listing what is in a directory should not run what is in it,
+which is the same refusal dinostomp makes with `--trust-code`. Subclass chains
+inside a file are followed; chains across files are not, because resolving those
+means resolving imports, which means running them.
 
 ### When a machine writes the job
 

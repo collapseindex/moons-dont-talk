@@ -66,7 +66,10 @@ class Session:
     dataset: dict[str, Any] = field(default_factory=dict)
     config: dict[str, Any] = field(default_factory=dict)
     gate: Optional[dict[str, Any]] = None
+    gate_thread: Optional[threading.Thread] = None
+    gate_lines: list[str] = field(default_factory=list)
     run_thread: Optional[threading.Thread] = None
+    stop_flag: bool = False
     run_result: Any = None
     run_lines: list[str] = field(default_factory=list)
     run_error: Optional[str] = None
@@ -299,6 +302,97 @@ def quick_checks(info: dict[str, Any], path: Path) -> list[dict[str, str]]:
     add("UNAVAILABLE", "dinostomp",
         "the full battery (near-duplicates, split leakage, answer leakage, label balance) "
         "runs in dinostomp; this page does not shell out to it yet")
+    return out
+
+
+def find_trainers(work_dir: Path) -> list[dict[str, str]]:
+    """Every Trainer subclass in this directory, found by reading the files.
+
+    Parsed with `ast`, never imported. Importing a module to see what is in it
+    runs it, and "what trainers are here" is not worth executing arbitrary code
+    for. dinostomp makes the same refusal with its --trust-code flag.
+
+    Subclass chains inside a file are followed, because a trainer that extends
+    another trainer is ordinary; chains across files are not, because resolving
+    those means resolving imports, which means running them."""
+    import ast
+
+    found: list[dict[str, str]] = []
+    for py in sorted(work_dir.glob("*.py")):
+        if py.name.startswith("_"):
+            continue
+        try:
+            tree = ast.parse(py.read_text(encoding="utf-8", errors="replace"), filename=str(py))
+        except (OSError, SyntaxError):
+            continue
+
+        classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
+
+        def base_names(node: ast.ClassDef) -> set[str]:
+            out = set()
+            for b in node.bases:
+                if isinstance(b, ast.Name):
+                    out.add(b.id)
+                elif isinstance(b, ast.Attribute):
+                    out.add(b.attr)
+            return out
+
+        # start from the framework names, then keep absorbing anything that
+        # inherits from something already in the set
+        trainer_names = {"Trainer", "Recipe"}
+        changed = True
+        while changed:
+            changed = False
+            for node in classes:
+                if node.name not in trainer_names and (base_names(node) & trainer_names):
+                    trainer_names.add(node.name)
+                    changed = True
+
+        for node in classes:
+            if not (base_names(node) & trainer_names):
+                continue
+            doc = ast.get_docstring(node) or ""
+            found.append({
+                "spec": f"{py.stem}:{node.name}",
+                "file": py.name,
+                "name": node.name,
+                "doc": doc.strip().split(chr(10))[0][:120],
+                "methods": ", ".join(sorted(
+                    n.name for n in node.body
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                )),
+            })
+    return found
+
+
+def checkpoints_on_disk(cfg: Any) -> list[dict[str, Any]]:
+    """What is actually saved, read from the directory rather than from a log."""
+    from .run import STATE_FILE, latest_checkpoint_dir
+
+    try:
+        ckpt_dir = Path(cfg.run.checkpoint_dir) if cfg.run.checkpoint_dir else cfg.mdt_dir / "run" / "ckpt"
+        if not ckpt_dir.is_absolute():
+            ckpt_dir = cfg.base_dir / ckpt_dir
+    except Exception:
+        return []
+    if not ckpt_dir.exists():
+        return []
+    out = []
+    for p in sorted(ckpt_dir.iterdir()):
+        if not p.is_dir() or not p.name.startswith("step-"):
+            continue
+        try:
+            step = int(p.name[5:])
+        except ValueError:
+            continue
+        files = [f for f in p.iterdir() if f.is_file()]
+        complete = (p / STATE_FILE).exists()
+        out.append({
+            "step": step, "name": p.name, "path": str(p), "complete": complete,
+            "bytes": sum(f.stat().st_size for f in files),
+            "files": ", ".join(sorted(f.name for f in files if not f.name.startswith("."))),
+        })
+    out.sort(key=lambda d: d["step"])
     return out
 
 
@@ -576,20 +670,67 @@ def page_setup(s: Session) -> str:
     def val(x, default=""):
         return html.escape(str(x if x is not None else default))
 
+    found = find_trainers(s.work_dir)
+    if found:
+        opts = "".join(
+            f'<option value="{html.escape(f["spec"])}"'
+            f'{" selected" if f["spec"] == train.get("trainer") else ""}>'
+            f'{html.escape(f["spec"])}{" · " + html.escape(f["doc"]) if f["doc"] else ""}</option>'
+            for f in found
+        )
+        trainer_field = (
+            f'<label for="trainer">Trainer (found in {html.escape(str(s.work_dir.name))})</label>'
+            f'<select id="trainer">{opts}'
+            f'<option value="__other__">something else…</option></select>'
+            f'<input id="trainer_other" style="margin-top:6px;display:none" '
+            f'placeholder="module:Class">'
+        )
+        found_note = (f'<p class="note">Found by reading the files, not by importing them: '
+                      f'{len(found)} trainer(s). Listing what is here should not run it.</p>')
+    else:
+        trainer_field = (f'<label for="trainer">Trainer (module:Class)</label>'
+                         f'<input id="trainer" value="{val(train.get("trainer"), "")}" '
+                         f'placeholder="my_trainer:MyTrainer">')
+        found_note = ('<p class="note">No <span class="mono">Trainer</span> subclass found in this '
+                      'directory. Write one (five methods) or point at a module elsewhere.</p>')
+
+    ds = s.dataset.get("path") or (c.get("data") or {}).get("train") or ""
+    ds_note = (f'<p class="note">Training data: <span class="mono">{html.escape(str(ds))}</span>'
+               + (f' · {s.dataset["rows_seen"]:,} rows' if s.dataset.get("rows_seen") else "")
+               + "</p>") if ds else (
+        '<p class="note">No dataset chosen yet. Stage 1 picks one; the gate checks whatever is '
+        "named here.</p>")
+
+    model_name = (c.get("model") or {}).get("name") or ""
+    source = "hf"
+    if model_name and ("/" not in model_name or Path(model_name).exists()):
+        source = "local"
+
     body = f"""<h1>2 · Setup</h1>
 <p class="lede">The model and the numbers. This writes <span class="mono">mdt.yaml</span>
 into the working directory; everything after this reads that file, so you can edit it by
 hand instead if you would rather.</p>
 <div class="panel">
-  <h2 style="margin-top:0">Trainer</h2>
+  <h2 style="margin-top:0">What trains</h2>
   <div class="row">
-    <div><label for="trainer">Trainer (module:Class)</label>
-      <input id="trainer" value="{val(train.get('trainer'), 'my_trainer:MyTrainer')}"></div>
-    <div><label for="model">Model name or path</label>
-      <input id="model" value="{val((c.get('model') or {}).get('name'))}"
-             placeholder="org/model, or a local path"></div>
-    <div><label for="rev">Revision (a commit, not "main")</label>
-      <input id="rev" value="{val((c.get('model') or {}).get('revision'))}"></div>
+    <div>{trainer_field}</div>
+  </div>
+  {found_note}
+  {ds_note}
+  <h2>What it starts from</h2>
+  <div class="row">
+    <div><label for="msource">Where the model comes from</label>
+      <select id="msource" onchange="srcChanged()">
+        <option value="hf"{" selected" if source == "hf" else ""}>Hugging Face repo</option>
+        <option value="local"{" selected" if source == "local" else ""}>a path on this machine</option>
+        <option value="api">an API endpoint</option>
+        <option value="none">nothing; the trainer builds it</option>
+      </select></div>
+    <div><label for="model" id="mlabel">Model</label>
+      <input id="model" value="{val(model_name)}" placeholder="org/model"></div>
+    <div><label for="rev">Revision (a commit hash, not "main")</label>
+      <input id="rev" value="{val((c.get('model') or {}).get('revision'))}"
+             placeholder="leave empty and the gate warns"></div>
   </div>
   <h2>Numbers</h2>
   <div class="row">
@@ -615,9 +756,26 @@ hand instead if you would rather.</p>
 </div>
 <div id="preview"></div>
 <script>
+function srcChanged() {{
+  const src = v('msource');
+  const lbl = document.getElementById('mlabel');
+  const inp = document.getElementById('model');
+  lbl.textContent = {{hf:'Repo id', local:'Path', api:'Endpoint', none:'Not used'}}[src];
+  // no literal URL here: the app asserts it renders none, and a placeholder
+  // that looks like one is indistinguishable from a real reference in a grep
+  inp.placeholder = {{hf:'org/model', local:'/models/mine', api:'your endpoint', none:''}}[src];
+  inp.disabled = (src === 'none');
+  document.getElementById('rev').disabled = (src !== 'hf');
+}}
+function trainerSpec() {{
+  const el = document.getElementById('trainer');
+  if (el && el.tagName === 'SELECT' && el.value === '__other__')
+    return document.getElementById('trainer_other').value.trim();
+  return el ? el.value.trim() : '';
+}}
 async function save() {{
   const body = {{
-    trainer: v('trainer'), model: v('model'), revision: v('rev'),
+    trainer: trainerSpec(), model: v('model'), revision: v('rev'),
     max_steps: +v('steps'), batch: +v('batch'), grad_accum: +v('accum'),
     learning_rate: v('lr'), checkpoint_every: +v('ckpt'), seed: +v('seed'),
     max_hours: v('hours'), max_cost_usd: v('cost'), gpu_hourly_usd: v('rate'),
@@ -632,33 +790,74 @@ async function save() {{
     '<h2>mdt.yaml</h2><div class="panel"><pre>' + esc(j.yaml) + '</pre></div>'
     + '<p><a href="/preflight"><button>Next: preflight →</button></a></p>';
 }}
-function v(id) {{ return document.getElementById(id).value.trim(); }}
+function v(id) {{ const e = document.getElementById(id); return e ? e.value.trim() : ''; }}
+(function () {{
+  const el = document.getElementById('trainer');
+  if (el && el.tagName === 'SELECT') el.onchange = () => {{
+    document.getElementById('trainer_other').style.display =
+      el.value === '__other__' ? 'block' : 'none';
+  }};
+  srcChanged();
+}})();
 function esc(x) {{ return String(x).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}})[c]); }}
 </script>"""
     return layout("setup", body, s)
 
 
+PHASE_TITLES = {
+    "plan": "Your data, your config, your machine",
+    "canary": "A short real run",
+    "checkpoint": "Proving the checkpoint",
+    "economics": "What it will cost",
+    "run": "The run",
+}
+
+
 def page_preflight(s: Session) -> str:
     body = """<h1>3 · Preflight</h1>
-<p class="lede">The static checks: your data, your config, your machine. Nothing is
-launched and no GPU is touched. This is the cheap part that catches the expensive
-mistakes.</p>
-<div class="panel"><button onclick="gate()">Run the gate</button>
-  <span class="note" style="margin-left:10px">reads mdt.yaml from the working directory</span></div>
+<p class="lede">Two depths. The quick pass reads your data, config and machine and
+touches no GPU. The full gate also launches your trainer for a few real steps, writes
+a checkpoint, restores it in a fresh process, and projects the cost, then issues a
+receipt. The full one is the one that catches a trainer that does not run.</p>
+<div class="panel">
+  <button onclick="gate(false)">Quick pass</button>
+  <button class="ghost" onclick="gate(true)" style="margin-left:8px">Full gate, with the canary</button>
+  <span class="note" id="hint" style="margin-left:10px">reads mdt.yaml from the working directory</span>
+</div>
 <div id="out"></div>
 <script>
-async function gate() {
+let poll = null;
+async function gate(full) {
+  document.getElementById('hint').textContent = full
+    ? 'launching your trainer for a few steps…' : 'checking…';
+  document.getElementById('out').innerHTML = '<div class="panel">Working…</div>';
+  await fetch('/api/gate', {method:'POST', headers:{'content-type':'application/json'},
+                            body: JSON.stringify({full: !!full})});
+  poll = setInterval(check, 900); check();
+}
+async function check() {
+  const j = await (await fetch('/api/gate/status')).json();
+  if (j.lines && j.lines.length)
+    document.getElementById('hint').textContent = j.lines[j.lines.length - 1];
+  if (!j.done) return;
+  clearInterval(poll);
   const out = document.getElementById('out');
-  out.innerHTML = '<div class="panel">Checking…</div>';
-  const r = await fetch('/api/gate', {method:'POST'});
-  const j = await r.json();
-  if (!j.ok) { out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }
-  let h = '<h2>' + esc(j.coverage) + '</h2><div class="panel"><table><tbody>';
-  for (const c of j.checks) h += '<tr><td class="st ' + c.status + '"><span class="dot"></span>'
-    + c.status + '</td><td class="mono">' + esc(c.check_id) + '</td><td>' + esc(c.detail) + '</td></tr>';
-  h += '</tbody></table></div>';
-  h += '<div class="panel"><b class="' + j.verdict + '">' + j.verdict + '</b> · ' + esc(j.line) + '</div>';
-  if (j.verdict !== 'FAIL') h += '<p><a href="/training"><button>Next: train →</button></a></p>';
+  if (!j.ok) { out.innerHTML = '<div class="err">' + esc(j.error) + '</div>';
+               document.getElementById('hint').textContent = 'failed'; return; }
+  document.getElementById('hint').textContent = j.full ? 'full gate finished' : 'quick pass finished';
+  let h = '<h2>' + esc(j.coverage) + '</h2>';
+  for (const ph of j.phases) {
+    h += '<h3>' + esc(ph.title) + '</h3><div class="panel"><table><tbody>';
+    for (const c of ph.checks) h += '<tr><td class="st ' + c.status + '"><span class="dot"></span>'
+      + c.status + '</td><td class="mono">' + esc(c.check_id) + '</td><td>' + esc(c.detail) + '</td></tr>';
+    h += '</tbody></table></div>';
+  }
+  h += '<div class="panel"><b class="' + j.verdict + '">' + j.verdict + '</b> &middot; ' + esc(j.line);
+  if (j.receipt) h += '<br><span class="note">receipt <span class="mono">' + esc(j.receipt)
+    + '</span> &middot; bound to your data, config, code and environment</span>';
+  h += '</div>';
+  if (j.verdict !== 'FAIL') h += '<p><a href="/training"><button>Next: train &rarr;</button></a></p>';
+  else h += '<p class="note">Fix the FAIL rows and run it again. Nothing was launched.</p>';
   out.innerHTML = h;
 }
 function esc(x) { return String(x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]); }
@@ -668,28 +867,45 @@ function esc(x) { return String(x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&l
 
 def page_training(s: Session) -> str:
     body = """<h1>4 · Training</h1>
-<p class="lede">The run. mdt drives the steps, writes checkpoints, resumes from one if
-the process dies, stops at your budget, and kills it if it hangs.</p>
+<p class="lede">The run. mdt drives the steps, writes checkpoints, picks the run back up
+from one if the process dies, stops at your budget, and kills it if it hangs.</p>
 <div id="hero"></div>
-<div class="panel"><button id="go" onclick="start()">Start the run</button>
-  <span class="note" style="margin-left:10px" id="hint">the gate runs again first</span></div>
+<div class="panel">
+  <button id="go" onclick="start()">Start the run</button>
+  <button id="stop" class="ghost" onclick="stop()" style="margin-left:8px" disabled>Stop</button>
+  <span class="note" style="margin-left:10px" id="hint">the gate runs again first</span>
+</div>
+<div id="charts"></div>
+<div id="ckpts"></div>
 <h2>Log</h2><div class="panel"><pre id="log">not started</pre></div>
 <script>
 let timer = null;
 async function start() {
   document.getElementById('go').disabled = true;
+  document.getElementById('stop').disabled = false;
   document.getElementById('hint').textContent = 'running…';
   await fetch('/api/train', {method:'POST'});
-  timer = setInterval(poll, 1200); poll();
+  timer = setInterval(poll, 1500); poll();
+}
+async function stop() {
+  document.getElementById('stop').disabled = true;
+  document.getElementById('hint').textContent = 'stopping after the current step…';
+  await fetch('/api/train/stop', {method:'POST'});
 }
 async function poll() {
   const j = await (await fetch('/api/train/status')).json();
   document.getElementById('log').textContent = j.lines.join('\\n') || 'starting…';
   document.getElementById('hero').innerHTML = j.hero || '';
+  document.getElementById('charts').innerHTML = j.charts || '';
+  document.getElementById('ckpts').innerHTML = j.checkpoints || '';
+  if (j.running) { document.getElementById('go').disabled = true;
+                   document.getElementById('stop').disabled = false; }
   if (j.done) {
     clearInterval(timer);
+    document.getElementById('stop').disabled = true;
     document.getElementById('hint').textContent = j.error ? ('failed: ' + j.error) : 'finished';
-    document.getElementById('hero').innerHTML += '<p><a href="/after"><button>See the receipt →</button></a></p>';
+    document.getElementById('hero').innerHTML +=
+      '<p><a href="/after"><button>See the receipt &rarr;</button></a></p>';
   }
 }
 poll();
@@ -700,33 +916,123 @@ poll();
 def page_after(s: Session) -> str:
     r = s.run_result
     if r is None:
-        inner = '<div class="panel note">No run yet. Stage 4 is where that happens.</div>'
-    else:
-        summ = r.summary()
-        rec = r.receipt or {}
-        rows = "".join(
-            f'<tr><td class="st {f.status}"><span class="dot"></span>{f.status}</td>'
-            f'<td class="mono">{html.escape(f.check_id)}</td><td>{html.escape(f.detail)}</td></tr>'
-            for f in (r.gate_findings + r.findings)
+        inner = ('<div class="panel note">No run yet. Stage 4 is where that happens, and this '
+                 "page is where it is judged afterwards.</div>")
+        return layout("after", f"<h1>5 · After</h1>{inner}", s)
+
+    summ = r.summary()
+    rec = r.receipt or {}
+    findings = r.gate_findings + r.findings
+    failed = [f for f in findings if f.status == "FAIL"]
+    warned = [f for f in findings if f.status == "WARN"]
+
+    rows = "".join(
+        f'<tr><td class="st {f.status}"><span class="dot"></span>{f.status}</td>'
+        f'<td class="mono">{html.escape(f.check_id)}</td><td>{html.escape(f.detail)}</td></tr>'
+        for f in findings
+    )
+
+    # what it cost, as three numbers rather than a sentence
+    hours = summ["wall_s"] / 3600
+    per_step = (summ["wall_s"] / summ["steps_reached"]) if summ["steps_reached"] else 0.0
+    cost = summ.get("cost_usd")
+    econ = "".join([
+        f'<div><label>Wall time</label><div class="big" style="font-size:22px">{hours:.2f} h</div></div>',
+        f'<div><label>Per step</label><div class="big" style="font-size:22px">{per_step:.2f} s</div></div>',
+        (f'<div><label>Cost</label><div class="big" style="font-size:22px">${cost:,.2f}</div></div>'
+         if cost is not None else
+         '<div><label>Cost</label><div class="big" style="font-size:22px">NOT ESTIMATED</div>'
+         '<span class="note">no economics.gpu_hourly_usd was given</span></div>'),
+        f'<div><label>Attempts</label><div class="big" style="font-size:22px">{len(r.attempts)}</div>'
+        + (f'<span class="note">{len(r.attempts) - 1} restart(s)</span>' if len(r.attempts) > 1 else "")
+        + "</div>",
+    ])
+
+    # checkpoints, read off the disk
+    ck_html = ""
+    try:
+        from .config import load_config
+        cks = checkpoints_on_disk(load_config(s.config_path))
+    except Exception:
+        cks = []
+    if cks:
+        crows = "".join(
+            f'<tr><td class="mono">{c["name"]}</td><td>{c["bytes"] / 1e6:.1f} MB</td>'
+            f'<td class="mono">{html.escape(c["files"])}</td>'
+            f'<td class="st {"PASS" if c["complete"] else "WARN"}"><span class="dot"></span>'
+            f'{"complete" if c["complete"] else "unfinished"}</td></tr>'
+            for c in cks
         )
-        dash = f'<p><a href="/dashboard" target="_blank"><button>Open the dashboard</button></a></p>' if r.dashboard_path else ""
-        inner = f"""<div class="hero">{stars(9, 30)}{moon_svg(
-            (summ['steps_reached'] / summ['target_steps']) if summ.get('target_steps') else 1.0, False)}
-  <div><div class="big">{summ['steps_reached']:,}{f" / {summ['target_steps']:,}" if summ.get('target_steps') else ''}</div>
-  <p class="note">{summ['wall_s'] / 3600:.2f} h{f" · ${summ['cost_usd']:,.2f}" if summ.get('cost_usd') is not None else ''}
-  · receipt <span class="mono">{html.escape(str(rec.get('receipt_id', '?')))}</span></p></div></div>
-{dash}
+        total = sum(c["bytes"] for c in cks) / 1e6
+        ck_html = (
+            f"<h2>Checkpoints ({len(cks)}, {total:.1f} MB)</h2><div class=\"panel\">"
+            f"<table><thead><tr><th>step</th><th>size</th><th>files</th><th></th></tr></thead>"
+            f"<tbody>{crows}</tbody></table>"
+            f'<p class="note">The newest complete one is what a resume would use. '
+            f'"unfinished" means the state file is missing, so that save did not complete '
+            f"and mdt will skip it.</p></div>"
+        )
+
+    verdict_line = (
+        f'<b class="FAIL">{len(failed)} check(s) failed.</b> The run is on the record either way.'
+        if failed else
+        f'<b class="WARN">{len(warned)} warning(s).</b> Read them before trusting the result.'
+        if warned else
+        '<b class="PASS">Everything passed.</b> Which is a statement about the run, not the model.'
+    )
+
+    dash = ('<a href="/dashboard" target="_blank"><button>Open the dashboard</button></a>'
+            if r.dashboard_path else "")
+
+    inner = f"""<div class="hero">{stars(9, 30)}{moon_svg(
+        (summ["steps_reached"] / summ["target_steps"]) if summ.get("target_steps") else 1.0, False)}
+  <div><div class="big">{summ["steps_reached"]:,}{f' / {summ["target_steps"]:,}' if summ.get("target_steps") else ""}
+    <span style="font-size:14px;color:var(--ink3)">steps</span></div>
+    <p class="note">{verdict_line}</p></div></div>
+
+<h2>What it cost</h2><div class="panel"><div class="row">{econ}</div></div>
+
+<h2>The receipt</h2>
+<div class="panel">
+  <p>Receipt <span class="mono">{html.escape(str(rec.get("receipt_id", "none")))}</span>,
+  bound to your data, config, code and environment.
+  {"Verifying re-derives all four and reports which one moved." if rec else ""}</p>
+  <p>{dash}
+  <button class="ghost" onclick="verify()" style="margin-left:8px">Verify the receipt</button></p>
+  <div id="ver"></div>
+</div>
+
+{ck_html}
+
 <h2>Every check, from preflight through the run</h2>
 <div class="panel"><table><tbody>{rows}</tbody></table></div>
+
 <h2>What now</h2>
 <div class="panel note">
   <p><b>Score it on held-out data.</b> Falling loss means the optimizer worked, not that the
-  model learned what you wanted. Nothing on this page is evidence of quality.</p>
-  <p><b>The receipt is bound to your data, config, code and environment.</b>
-  <span class="mono">mdt verify {html.escape(str(r.receipt_path or ''))}</span> re-derives it;
-  if anything drifted it says which field.</p>
-  <p><b>Checkpoints</b> are in the run directory, newest last.</p>
-</div>"""
+  model learned what you wanted. Nothing on this page is evidence of quality, and the receipt
+  does not claim to be.</p>
+  <p><b>The checkpoint is the artifact.</b> The newest complete one above is what you serve or
+  evaluate; the dashboard and the receipt describe how it came to exist.</p>
+  <p><b>If you change anything and run again</b>, the new receipt will disagree with this one
+  field by field, which is the point of having them.</p>
+</div>
+<script>
+async function verify() {{
+  const out = document.getElementById('ver');
+  out.innerHTML = '<p class="note">re-deriving…</p>';
+  const j = await (await fetch('/api/verify', {{method:'POST'}})).json();
+  if (!j.ok) {{ out.innerHTML = '<div class="err">' + j.error + '</div>'; return; }}
+  let cls = j.status === 'VALID' ? 'PASS' : (j.status === 'STALE' ? 'WARN' : 'FAIL');
+  let h = '<p><b class="' + cls + '">' + j.status + '</b> &middot; ' + j.tail + '</p>';
+  if (j.reasons.length) {{
+    h += '<ul class="note">';
+    for (const r of j.reasons) h += '<li>' + r + '</li>';
+    h += '</ul>';
+  }}
+  out.innerHTML = h;
+}}
+</script>"""
     return layout("after", f"<h1>5 · After</h1>{inner}", s)
 
 
@@ -884,6 +1190,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/train/status":
             return self.json_out(self.train_status(s))
+        if path == "/api/gate/status":
+            return self.json_out(self.gate_status(s))
         if path == "/dashboard":
             r = s.run_result
             if r is not None and r.dashboard_path and Path(r.dashboard_path).exists():
@@ -927,7 +1235,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_out({"ok": True, "sha": rec["config_sha256"]})
 
             if path == "/api/gate":
-                return self.json_out(self.run_gate(s))
+                return self.json_out(self.start_gate(s, bool(self.read_json().get("full"))))
+
+            if path == "/api/verify":
+                r = s.run_result
+                if r is None or not r.receipt_path:
+                    return self.json_out({"ok": False, "error": "no receipt to verify yet"}, 400)
+                from .receipt import INVALID, STALE, TAMPERED, VALID, verify_receipt
+
+                res = verify_receipt(r.receipt_path)
+                tail = {
+                    VALID: "nothing bound to this receipt has changed.",
+                    STALE: "only the Python environment moved; re-run the gate to be sure.",
+                    INVALID: "the data, config or code changed, so the verdict no longer applies.",
+                    TAMPERED: "the receipt body no longer matches its own hash. Do not trust it.",
+                }[res.status]
+                return self.json_out({"ok": True, "status": res.status, "tail": tail,
+                                      "reasons": res.reasons})
+
+            if path == "/api/train/stop":
+                s.stop_flag = True
+                return self.json_out({"ok": True})
 
             if path == "/api/train":
                 return self.json_out(self.start_run(s))
@@ -937,29 +1265,68 @@ class Handler(BaseHTTPRequestHandler):
         self.json_out({"ok": False, "error": "no such route"}, 404)
 
     # ---- actions
-    def run_gate(self, s: Session) -> dict[str, Any]:
+    def start_gate(self, s: Session, full: bool) -> dict[str, Any]:
+        """The full gate launches the trainer, so it runs on a thread and the
+        page polls. The quick pass is fast but takes the same road, because two
+        code paths for one answer is how they come to disagree."""
         from .config import ConfigError, load_config
-        from .findings import coverage, verdict
-        from .gate import run_plan
-        from .report import VERDICT_LINE
 
+        if s.gate_thread is not None and s.gate_thread.is_alive():
+            return {"ok": False, "error": "a gate is already running"}
         if not s.config_path.exists():
             return {"ok": False, "error": f"no config at {s.config_path}; stage 2 writes it"}
         try:
-            cfg = load_config(s.config_path)
+            load_config(s.config_path)
         except ConfigError as exc:
             return {"ok": False, "error": str(exc)}
-        findings = run_plan(cfg)
-        cov = coverage(findings)
-        v = verdict(findings)
-        s.gate = {"verdict": v, "checks": [f.to_dict() for f in findings]}
-        return {
-            "ok": True, "verdict": v, "line": VERDICT_LINE[v],
-            "coverage": (f"{cov['total']} checks, {cov['applicable']} applicable: {cov['pass']} pass, "
-                         f"{cov['warn']} warn, {cov['fail']} fail; {cov['not_applicable']} n/a, "
-                         f"{cov['unavailable']} unavailable"),
-            "checks": [f.to_dict() for f in findings],
-        }
+
+        s.gate = None
+        s.gate_lines = [f"reading {s.config_path.name}"]
+
+        def work() -> None:
+            from .findings import coverage, verdict
+            from .gate import run_gate, run_plan
+            from .report import VERDICT_LINE
+
+            try:
+                cfg = load_config(s.config_path)
+                if full:
+                    s.gate_lines.append("launching the trainer for a few real steps")
+                    res = run_gate(cfg, with_canary=True, write=True)
+                    findings = res.findings
+                    receipt = (res.receipt or {}).get("receipt_id")
+                else:
+                    findings = run_plan(cfg)
+                    receipt = None
+                cov = coverage(findings)
+                v = verdict(findings)
+                by_phase = []
+                for phase, title in PHASE_TITLES.items():
+                    group = [f.to_dict() for f in findings if f.phase == phase]
+                    if group:
+                        by_phase.append({"title": title, "checks": group})
+                s.gate = {
+                    "ok": True, "full": full, "verdict": v, "line": VERDICT_LINE[v],
+                    "receipt": receipt,
+                    "coverage": (f"{cov['total']} checks, {cov['applicable']} applicable: "
+                                 f"{cov['pass']} pass, {cov['warn']} warn, {cov['fail']} fail; "
+                                 f"{cov['not_applicable']} n/a, {cov['unavailable']} unavailable"),
+                    "phases": by_phase,
+                    "checks": [f.to_dict() for f in findings],
+                }
+            except Exception as exc:
+                traceback.print_exc()
+                s.gate = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+        s.gate_thread = threading.Thread(target=work, daemon=True)
+        s.gate_thread.start()
+        return {"ok": True, "started": True}
+
+    def gate_status(self, s: Session) -> dict[str, Any]:
+        alive = s.gate_thread is not None and s.gate_thread.is_alive()
+        if alive or s.gate is None:
+            return {"done": False, "lines": s.gate_lines[-6:]}
+        return {"done": True, "lines": s.gate_lines[-6:], **s.gate}
 
     def start_run(self, s: Session) -> dict[str, Any]:
         from .config import load_config
@@ -971,11 +1338,13 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": False, "error": f"no config at {s.config_path}"}
 
         s.run_lines, s.run_result, s.run_error = [], None, None
+        s.stop_flag = False
 
         def work() -> None:
             try:
                 cfg = load_config(s.config_path)
-                s.run_result = run_training(cfg, with_gate=True, on_line=s.run_lines.append)
+                s.run_result = run_training(cfg, with_gate=True, on_line=s.run_lines.append,
+                                            should_stop=lambda: s.stop_flag)
             except Exception as exc:
                 traceback.print_exc()
                 s.run_error = f"{type(exc).__name__}: {exc}"
@@ -1009,8 +1378,62 @@ class Handler(BaseHTTPRequestHandler):
                     f'<p class="note">{"running" if alive else "finished"}</p>'
                     f'{f"<div class=bar><span style=width:{min(100.0, pct * 100):.1f}%></span></div>" if target else ""}'
                     f"</div></div>")
-        return {"lines": s.run_lines[-40:], "done": not alive and (r is not None or s.run_error is not None),
-                "error": s.run_error, "hero": hero}
+        return {
+            "lines": s.run_lines[-40:],
+            "running": alive,
+            "done": not alive and (r is not None or s.run_error is not None),
+            "error": s.run_error,
+            "hero": hero,
+            "charts": self.live_charts(r),
+            "checkpoints": self.live_checkpoints(s),
+        }
+
+    def live_charts(self, r: Any) -> str:
+        """The loss curve as it happens, drawn server-side.
+
+        The same `_chart` the dashboard uses, so the picture during the run and
+        the picture in the receipt are the same picture."""
+        if r is None:
+            return ""
+        from .dashboard import _chart
+
+        curve = r.curve()
+        if len(curve) < 2:
+            return ""
+        events = [(a.resumed_from_step, "restart") for a in r.attempts
+                  if getattr(a, "resumed_from_step", None)]
+        events += [(st, "checkpoint") for st in sorted(set(r.checkpoints or []))]
+        out = [f'<h2>Loss</h2><div class="panel">{_chart(curve, events)}</div>']
+        for key, title in (("grad_norm", "Gradient norm"), ("lr", "Learning rate")):
+            series = sorted(dict((r.metrics or {}).get(key, [])).items())
+            if len(series) >= 2:
+                out.append(f'<h3 class="chart-h">{html.escape(title)}</h3>'
+                           f'<div class="panel">{_chart(series, events)}</div>')
+        return "".join(out)
+
+    def live_checkpoints(self, s: Session) -> str:
+        from .config import ConfigError, load_config
+
+        try:
+            cfg = load_config(s.config_path)
+        except (ConfigError, OSError):
+            return ""
+        cks = checkpoints_on_disk(cfg)
+        if not cks:
+            return ""
+        rows = "".join(
+            f'<tr><td class="mono">{c["name"]}</td>'
+            f'<td>{c["bytes"] / 1e6:.1f} MB</td>'
+            f'<td class="mono">{html.escape(c["files"])}</td>'
+            f'<td class="st {"PASS" if c["complete"] else "WARN"}">'
+            f'<span class="dot"></span>{"complete" if c["complete"] else "unfinished"}</td></tr>'
+            for c in cks[-8:]
+        )
+        return (f'<h2>Checkpoints on disk ({len(cks)})</h2><div class="panel">'
+                f'<table><thead><tr><th>step</th><th>size</th><th>files</th><th></th></tr></thead>'
+                f"<tbody>{rows}</tbody></table>"
+                f'<p class="note">"unfinished" means the state file is missing, so the save did '
+                f"not complete. A resume skips those.</p></div>")
 
 
 def serve(work_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True) -> None:

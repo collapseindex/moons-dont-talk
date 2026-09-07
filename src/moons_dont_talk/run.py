@@ -251,7 +251,14 @@ def run_training(
     with_gate: bool = True,
     on_line: Optional[Callable[[str], None]] = None,
     dashboard: bool = True,
+    should_stop: Optional[Callable[[], bool]] = None,
 ) -> RunResult:
+    """Gate, launch, watch, resume, receipt.
+
+    `should_stop` is polled between checks; when it returns True the run is
+    stopped the same way a blown budget stops it, which means the current
+    process is terminated and the last checkpoint stands. Asking to stop is a
+    decision, not a failure, so it ends WARN rather than FAIL."""
     say = on_line or (lambda line: print(line, flush=True))
     stamp = stamp_now()
     work_root, _fallback = resolve_work_dir(cfg)
@@ -396,6 +403,9 @@ def run_training(
                 elif kind == EVENT_END and ev.get("status") == "error":
                     say(f"  trainer reported an error: {ev.get('message')}")
 
+            if stopped is None and should_stop is not None and should_stop():
+                stopped = "asked to stop"
+
             elapsed_h = (time.perf_counter() - t_run) / 3600.0
             cost = elapsed_h * rate * devices if rate is not None else None
             result.cost_usd = round(cost, 4) if cost is not None else None
@@ -526,7 +536,13 @@ def _judge(cfg: JobConfig, result: RunResult, ckpt_dir: Optional[Path] = None) -
         return out
 
     target = cfg.train.max_steps
-    if result.stopped_reason:
+    if result.stopped_reason == "asked to stop":
+        out.append(Finding("run-completed", WARN,
+                           f"stopped by request at step {result.steps_done}"
+                           + (f" of {target}" if target else "")
+                           + "; the last checkpoint stands", PHASE_RUN,
+                           {"steps": result.steps_done, "target": target}))
+    elif result.stopped_reason:
         out.append(Finding("run-completed", WARN, f"stopped early: {result.stopped_reason}", PHASE_RUN,
                            {"steps": result.steps_done, "target": target}))
     elif result.hung_reason and (target is None or result.steps_done < target):

@@ -66,6 +66,17 @@ def post(base: str, path: str, body: dict | None = None) -> dict:
         return json.loads(exc.read())
 
 
+def await_gate(base: str, timeout: float = 120.0) -> dict:
+    """The gate runs on a thread now, because the full one launches a trainer."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        j = json.loads(get(base, "/api/gate/status"))
+        if j.get("done"):
+            return j
+        time.sleep(0.25)
+    raise AssertionError("the gate never finished")
+
+
 def test_every_stage_renders_and_the_sidebar_lists_all_five(app):
     base, _ = app
     for slug, title, _ in ui.STAGES:
@@ -149,7 +160,8 @@ def test_preflight_runs_the_gate_against_the_written_config(app):
         "checkpoint_every": 5, "output_dir": "runs/t", "dataset": "train.jsonl",
         "params": "{}",
     })
-    r = post(base, "/api/gate")
+    assert post(base, "/api/gate", {"full": False})["ok"]
+    r = await_gate(base)
 
     assert r["ok"], r
     assert r["verdict"] in ("PASS", "WARN", "FAIL")
@@ -157,11 +169,122 @@ def test_preflight_runs_the_gate_against_the_written_config(app):
     assert "data-train-present" in ids
     assert "config-max-steps" in ids
     assert "checks" in r["coverage"]
+    # grouped by phase, so a reader sees what kind of check each one is
+    titles = [p["title"] for p in r["phases"]]
+    assert ui.PHASE_TITLES["plan"] in titles
+    assert r["receipt"] is None, "the quick pass writes no receipt"
+
+
+def test_the_full_gate_launches_the_trainer_and_writes_a_receipt(app):
+    """The quick pass reads files. The full gate runs the thing, proves the
+    checkpoint restores in a fresh process, and issues a receipt. That is the
+    difference the page offers, so it is the difference the test checks."""
+    base, tmp = app
+    post(base, "/api/config", {
+        "trainer": "trainers_for_tests:Counter", "max_steps": 20, "batch": 1,
+        "checkpoint_every": 5, "output_dir": "runs/t", "dataset": "train.jsonl",
+        "params": '{"batches_per_epoch": 10}',
+    })
+    assert post(base, "/api/gate", {"full": True})["ok"]
+    r = await_gate(base)
+
+    assert r["ok"], r
+    assert r["full"] is True
+    ids = {c["check_id"] for c in r["checks"]}
+    assert "canary-finite-loss" in ids, "the canary should have actually run"
+    assert "checkpoint-restore" in ids, "a fresh process should have restored the checkpoint"
+    assert r["receipt"] and r["receipt"].startswith("mdt_")
+    titles = [p["title"] for p in r["phases"]]
+    assert ui.PHASE_TITLES["canary"] in titles
+    assert ui.PHASE_TITLES["checkpoint"] in titles
+
+
+def test_two_gates_at_once_are_refused(app):
+    base, tmp = app
+    post(base, "/api/config", {
+        "trainer": "trainers_for_tests:Counter", "max_steps": 20, "batch": 1,
+        "checkpoint_every": 5, "output_dir": "runs/t", "dataset": "train.jsonl",
+        "params": '{"batches_per_epoch": 10}',
+    })
+    post(base, "/api/gate", {"full": True})
+    second = post(base, "/api/gate", {"full": True})
+    assert second["ok"] is False and "already running" in second["error"]
+    await_gate(base)
+
+
+def test_trainers_are_found_by_reading_the_files_not_importing_them(app):
+    """Listing what is in a directory must not execute what is in it."""
+    base, tmp = app
+    boom = [
+        "from moons_dont_talk import Trainer",
+        "raise SystemExit('importing this file would end the process')",
+        "class Boom(Trainer):",
+        "    pass",
+    ]
+    (tmp / "boom.py").write_text(chr(10).join(boom), encoding="utf-8")
+    found = {t["spec"] for t in ui.find_trainers(tmp)}
+
+    assert "trainers_for_tests:Counter" in found
+    assert "trainers_for_tests:CrashOnce" in found
+    # the module raises at import time; we are still here, and we still saw it
+    page = get(base, "/setup")
+    assert "trainers_for_tests:Counter" in page
+    assert "not by importing" in page
+
+
+def test_a_running_job_can_be_stopped_and_keeps_its_checkpoint(app):
+    base, tmp = app
+    post(base, "/api/config", {
+        "trainer": "trainers_for_tests:Slow", "max_steps": 400, "batch": 1,
+        "checkpoint_every": 2, "output_dir": "runs/t",
+        "params": '{"batches_per_epoch": 400, "step_sleep": 0.05}',
+    })
+    assert post(base, "/api/train")["ok"]
+
+    for _ in range(200):                       # let it get past a checkpoint
+        st = json.loads(get(base, "/api/train/status"))
+        if "step-4" in (st.get("checkpoints") or ""):
+            break
+        time.sleep(0.1)
+    assert post(base, "/api/train/stop")["ok"]
+
+    for _ in range(200):
+        st = json.loads(get(base, "/api/train/status"))
+        if st["done"]:
+            break
+        time.sleep(0.25)
+    else:
+        pytest.fail("the run did not stop")
+
+    from moons_dont_talk.run import latest_checkpoint_dir
+    found = latest_checkpoint_dir(tmp / "runs" / "t" / "mdt" / "run" / "ckpt")
+    assert found is not None, "stopping should leave the last checkpoint behind"
+    assert "stopped by request" in get(base, "/after")
+
+
+def test_the_training_page_draws_the_curve_and_lists_checkpoints(app):
+    base, tmp = app
+    post(base, "/api/config", {
+        "trainer": "trainers_for_tests:Counter", "max_steps": 20, "batch": 1,
+        "checkpoint_every": 5, "output_dir": "runs/t",
+        "params": '{"batches_per_epoch": 10}',
+    })
+    post(base, "/api/train")
+    for _ in range(200):
+        st = json.loads(get(base, "/api/train/status"))
+        if st["done"]:
+            break
+        time.sleep(0.25)
+
+    assert "<svg" in st["charts"], "the loss curve should be drawn during and after the run"
+    assert "polyline" in st["charts"]
+    assert "step-20" in st["checkpoints"]
+    assert "complete" in st["checkpoints"]
 
 
 def test_the_gate_says_so_when_there_is_no_config_yet(app):
     base, _ = app
-    r = post(base, "/api/gate")
+    r = post(base, "/api/gate", {"full": False})
     assert r["ok"] is False
     assert "no config" in r["error"]
 
@@ -189,7 +312,16 @@ def test_a_run_starts_finishes_and_the_after_page_shows_the_receipt(app):
     after = get(base, "/after")
     assert "run-completed" in after
     assert "20" in after
-    assert "mdt verify" in after, "the after page should point at the receipt check"
+    assert "Verify the receipt" in after, "the after page should offer to verify"
+    assert "step-20" in after, "the after page should list what was actually saved"
+    assert "Score it on held-out data" in after, (
+        "the page must not let a green run read as a good model"
+    )
+
+    # and the button's endpoint actually re-derives the receipt
+    v = post(base, "/api/verify")
+    assert v["ok"], v
+    assert v["status"] == "VALID", f"a receipt written moments ago should verify: {v}"
 
 
 def test_class_distribution_is_counted_over_the_whole_file(app):
