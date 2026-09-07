@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .approval import status as approval_status
 from .canary import build_command, training_script
 from .config import JobConfig
 from .dashboard import write_dashboard
@@ -266,6 +267,21 @@ def run_training(
     result.telemetry_path = str(tele)
     log_path = work / f"{stamp}_run.log"
     dash_path = work / f"{stamp}_dashboard.html"
+
+    # A config somebody else wrote does not run until a person has said yes to
+    # it. This is before the gate on purpose: the gate asks whether the job is
+    # sound, and this asks whether anyone chose it.
+    appr = approval_status(cfg.path) if cfg.path else None
+    if appr is not None and appr.blocks_run:
+        result.findings.append(Finding("run-approval", FAIL, appr.detail, PHASE_RUN,
+                                       {"state": appr.state, "imported": appr.imported}))
+        say(f"[run] not approved: {appr.detail}")
+        say("[run] review it with `mdt ui`, or approve it with `mdt approve`. Nothing was run.")
+        _finish(cfg, result, stamp, work_root, tele, dash_path, dashboard)
+        return result
+    if appr is not None and appr.approval:
+        result.findings.append(Finding("run-approval", PASS, appr.detail, PHASE_RUN,
+                                       {"approval": appr.approval}))
 
     if with_gate:
         gate_findings = run_plan(cfg)

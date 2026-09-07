@@ -8,12 +8,10 @@ that ships.
 from __future__ import annotations
 
 import json
-import socket
 import threading
 import time
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -21,12 +19,6 @@ import pytest
 from moons_dont_talk import ui
 
 TESTS_DIR = Path(__file__).resolve().parent
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 @pytest.fixture()
@@ -41,14 +33,17 @@ def app(tmp_path, monkeypatch):
         "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
     )
 
-    ui.SESSION = ui.Session(work_dir=tmp_path)
-    port = free_port()
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), ui.Handler)
+    session = ui.Session(work_dir=tmp_path)
+    # Port 0 lets the OS assign, and the server holds it from that moment. Asking
+    # for a free port first and binding second leaves a window in which another
+    # test takes the same number, which is what made this file flaky.
+    httpd = ui.App(("127.0.0.1", 0), ui.Handler, session)
+    port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
     for _ in range(50):                       # wait for the socket to answer
         try:
-            urllib.request.urlopen(base + "/dataset", timeout=1).read()
+            urllib.request.urlopen(base + "/dataset", timeout=5).read()
             break
         except OSError:
             time.sleep(0.05)
@@ -58,7 +53,7 @@ def app(tmp_path, monkeypatch):
 
 
 def get(base: str, path: str) -> str:
-    return urllib.request.urlopen(base + path, timeout=10).read().decode("utf-8")
+    return urllib.request.urlopen(base + path, timeout=30).read().decode("utf-8")
 
 
 def post(base: str, path: str, body: dict | None = None) -> dict:
@@ -195,3 +190,103 @@ def test_a_run_starts_finishes_and_the_after_page_shows_the_receipt(app):
     assert "run-completed" in after
     assert "20" in after
     assert "mdt verify" in after, "the after page should point at the receipt check"
+
+
+def test_class_distribution_is_counted_over_the_whole_file(app):
+    """Not the preview. A balance number computed from the first 25 rows would
+    be worse than none, because it looks authoritative."""
+    base, tmp = app
+    rows = ["flower"] * 60 + ["receipt"] * 30 + ["rock"] * 8 + ["label"] * 2
+    (tmp / "classes.jsonl").write_text(
+        "\n".join(json.dumps({"text": f"r{i}", "label": lab}) for i, lab in enumerate(rows)) + "\n",
+        encoding="utf-8")
+    r = post(base, "/api/dataset", {"path": "classes.jsonl"})
+
+    dists = {d["column"]: d for d in r["distributions"]}
+    assert "label" in dists
+    label = dists["label"]
+    assert label["distinct"] == 4
+    assert label["counted"] == 100, "counted over the file, not the 25-row preview"
+    by_value = {v["value"]: v for v in label["values"]}
+    assert by_value["flower"]["count"] == 60
+    assert abs(by_value["flower"]["pct"] - 60.0) < 0.01
+    assert abs(by_value["label"]["pct"] - 2.0) < 0.01
+    assert by_value["flower"]["rel"] == 1.0, "the biggest class is a full-width bar"
+    assert label["values"][0]["value"] == "flower", "sorted by count, biggest first"
+    # a 2% class is a real warning, not a rounding artifact
+    assert {c["check"]: c["status"] for c in r["checks"]}["class-balance"] == "WARN"
+
+
+def test_a_column_of_unique_values_is_not_a_class(app):
+    base, tmp = app
+    (tmp / "ids.jsonl").write_text(
+        "\n".join(json.dumps({"id": f"row-{i}", "split": "train"}) for i in range(200)) + "\n",
+        encoding="utf-8")
+    r = post(base, "/api/dataset", {"path": "ids.jsonl"})
+
+    cols = {d["column"] for d in r["distributions"]}
+    assert "id" not in cols, "200 distinct ids is not a class distribution"
+    assert "split" not in cols, "one distinct value is not a distribution either"
+
+
+def test_an_imported_config_blocks_until_a_person_approves_it(app):
+    """The whole point of the review stage: an agent can write the job, but it
+    does not run until someone reads it."""
+    from moons_dont_talk import approval
+
+    base, tmp = app
+    post(base, "/api/config", {
+        "trainer": "trainers_for_tests:Counter", "max_steps": 20, "batch": 1,
+        "checkpoint_every": 5, "output_dir": "runs/t", "params": '{"batches_per_epoch": 10}',
+    })
+    cfg_path = tmp / "mdt.yaml"
+    approval.record_import(cfg_path, by="an agent", note="written by a machine")
+
+    # stage 2 becomes a review screen, and says who wrote it
+    page = get(base, "/setup")
+    assert "Review" in page
+    assert "an agent" in page
+    assert "written by a machine" in page
+    assert "Approve this run" in page
+
+    # and the run refuses
+    from moons_dont_talk.config import load_config
+    from moons_dont_talk.run import run_training
+    blocked = run_training(load_config(cfg_path), with_gate=True, on_line=lambda _: None)
+    assert blocked.attempts == []
+    assert {f.check_id: f.status for f in blocked.findings}["run-approval"] == "FAIL"
+
+    # approve through the app
+    r = post(base, "/api/approve", {"by": "alex"})
+    assert r["ok"] and len(r["sha"]) == 64
+    assert approval.status(cfg_path).state == approval.APPROVED
+
+    ran = run_training(load_config(cfg_path), with_gate=True, on_line=lambda _: None)
+    assert ran.steps_done == 20
+    assert {f.check_id: f.status for f in ran.findings}["run-approval"] == "PASS"
+
+
+def test_editing_one_number_after_approval_voids_it(app):
+    """An approval that survives an edit is a rubber stamp."""
+    import yaml
+    from moons_dont_talk import approval
+
+    base, tmp = app
+    post(base, "/api/config", {
+        "trainer": "trainers_for_tests:Counter", "max_steps": 20, "batch": 1,
+        "checkpoint_every": 5, "output_dir": "runs/t", "params": "{}",
+        "max_cost_usd": "5", "gpu_hourly_usd": "2.5",
+    })
+    cfg_path = tmp / "mdt.yaml"
+    approval.record_import(cfg_path, by="an agent")
+    post(base, "/api/approve", {"by": "alex"})
+    assert approval.status(cfg_path).state == approval.APPROVED
+
+    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    raw["requirements"]["max_cost_usd"] = 500          # the classic quiet edit
+    cfg_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+    st = approval.status(cfg_path)
+    assert st.state == approval.STALE
+    assert st.blocks_run
+    assert "changed after it was approved" in st.detail

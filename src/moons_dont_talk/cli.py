@@ -79,6 +79,78 @@ def cmd_run(args: argparse.Namespace) -> int:
     return EXIT_FAIL if any(f.status == FAIL for f in result.findings) else EXIT_OK
 
 
+def cmd_import(args: argparse.Namespace) -> int:
+    """Bring in a config somebody else wrote, and mark it for review."""
+    import shutil
+
+    from .approval import record_import
+    from .config import ConfigError, load_config
+
+    src = Path(args.config)
+    if not src.exists():
+        print(f"mdt: no such config: {src}", file=sys.stderr)
+        return EXIT_ERROR
+    dest_dir = Path(args.dir or ".")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / ("mdt.json" if src.suffix.lower() == ".json" else "mdt.yaml")
+    if src.resolve() != dest.resolve():
+        shutil.copy2(src, dest)
+
+    try:
+        cfg = load_config(dest)
+    except ConfigError as exc:
+        print(f"mdt: the imported config does not load: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    rec = record_import(dest, by=args.by or "", note=args.note or "")
+    print(f"imported {src} -> {dest}")
+    print(f"  by {rec['by']}" + (f": {rec['note']}" if rec["note"] else ""))
+    print(f"  config sha256 {rec['config_sha256'][:16]}")
+    print()
+    print("This config was not written by you, so it will not run until you approve it.")
+    print(f"  mdt ui --dir {dest_dir}      review it, then approve")
+    print("  mdt approve                  approve it from here instead")
+    return EXIT_OK
+
+
+def cmd_approve(args: argparse.Namespace) -> int:
+    from .approval import APPROVED, NOT_IMPORTED, approve, status, summarise
+    from .config import ConfigError, load_config
+
+    path = Path(args.config) if args.config else find_config(None)
+    try:
+        cfg = load_config(path)
+    except ConfigError as exc:
+        print(f"mdt: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    st = status(path)
+    if st.state == NOT_IMPORTED:
+        print("mdt: this config was not imported, so it needs no approval")
+        return EXIT_OK
+    if st.state == APPROVED and not args.force:
+        print(f"already approved: {st.detail}")
+        return EXIT_OK
+
+    shown = summarise(cfg)
+    print(f"{path}\n")
+    for k, v in shown.items():
+        print(f"  {k:<22} {v}")
+    print()
+    if not args.yes:
+        try:
+            answer = input("Approve this run? [y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("not approved")
+            return EXIT_FAIL
+    rec = approve(path, by=args.by or "", shown=shown)
+    print(f"approved, bound to config sha256 {rec['config_sha256'][:16]}")
+    print("Editing any field voids this; mdt will say which one changed.")
+    return EXIT_OK
+
+
 def cmd_ui(args: argparse.Namespace) -> int:
     from .ui import DEFAULT_PORT, serve
 
@@ -144,6 +216,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-gate", action="store_true", help="launch without the static checks")
     p.add_argument("--no-dashboard", action="store_true", help="do not write the HTML dashboard")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("import", help="bring in a config somebody else wrote; it will need approval")
+    p.add_argument("config", help="the mdt.yaml to import")
+    p.add_argument("-d", "--dir", help="where to put it (default: here)")
+    p.add_argument("--by", help="who or what wrote it, e.g. 'claude, session 4a1'")
+    p.add_argument("--note", help="one line on what this job is")
+    p.set_defaults(func=cmd_import)
+
+    p = sub.add_parser("approve", help="record that you read an imported config and agree to it")
+    p.add_argument("-c", "--config", help="config path (default: mdt.yaml)")
+    p.add_argument("--by", help="your name, for the record")
+    p.add_argument("--yes", action="store_true", help="do not ask; approve after printing")
+    p.add_argument("--force", action="store_true", help="re-approve one that is already approved")
+    p.set_defaults(func=cmd_approve)
 
     p = sub.add_parser("ui", help="the five stages in a browser: dataset, setup, preflight, training, after")
     p.add_argument("-d", "--dir", help="working directory holding mdt.yaml (default: here)")

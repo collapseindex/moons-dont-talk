@@ -148,11 +148,37 @@ Five stages in a sidebar, in the order the work happens:
 
 | | stage | what it does |
 |---|---|---|
-| 1 | **Dataset** | point at a JSONL, NDJSON, CSV or TSV file; see the rows, the columns and the cheap checks |
-| 2 | **Setup** | the trainer, the model, the numbers and the budget; writes `mdt.yaml` |
+| 1 | **Dataset** | point at a JSONL, NDJSON, CSV or TSV file; see the rows, the columns, the class balance and the cheap checks |
+| 2 | **Setup** | the trainer, the model, the numbers and the budget; writes `mdt.yaml`. Becomes a **review screen** when somebody else wrote the config |
 | 3 | **Preflight** | the gate, before anything expensive starts |
 | 4 | **Training** | the run, live, with the moon |
 | 5 | **After** | the receipt, the dashboard, what to do next |
+
+### When a machine writes the job
+
+An agent can now write a whole training run: the trainer, the config, the budget.
+That is useful, and it moves the risk. The person paying for the GPU did not
+choose the numbers and may not have read them, and a config is a quiet place for
+a mistake because every field looks equally reasonable.
+
+So a config that arrives from somewhere else is inert until a person approves it:
+
+```bash
+mdt import job/mdt.yaml --by "claude, session 4a1" --note "moondream lora, run 4"
+mdt ui            # stage 2 is now a review screen: what runs, on what, for how long, at what cost
+mdt approve       # or approve from the terminal, after it prints the same summary
+mdt run           # refuses until then, and says so
+```
+
+The approval is bound to the exact bytes that were on the screen. Change one
+number afterwards and it voids itself and names the field that moved, the same
+way `mdt verify` treats a receipt. It is a record of what a person read and
+agreed to, not a signature and not a security control, and the README says so
+rather than implying more.
+
+The review screen deliberately does not let you edit while approving. If the
+reviewer can change the numbers in the same motion as accepting them, the
+approval stops meaning "I read this".
 
 **What the server promises**, stated precisely because "no network calls" was
 the old wording and an app cannot keep it:
@@ -310,6 +336,8 @@ the verdict no longer applies. Re-run the gate.
 | `mdt run` | gate, then run the whole thing: resume on crash, stop on budget, dashboard, receipt | 0 finished, 1 did not |
 | `mdt dash <receipt>` | rebuild the HTML dashboard from a receipt | 0; 2 if the receipt is unreadable |
 | `mdt ui` | the five stages in a browser, on 127.0.0.1 | 0 |
+| `mdt import <config>` | bring in a config somebody else wrote; it will need approval | 0; 2 if it will not load |
+| `mdt approve` | record that you read an imported config and agree to it | 0 approved, 1 declined |
 | `mdt verify <receipt>` | re-check a receipt against current data, config, code, environment | 0 VALID, 1 STALE, 2 INVALID or TAMPERED |
 
 All take `-c/--config` and `--json`. `gate` also takes `--no-canary` and

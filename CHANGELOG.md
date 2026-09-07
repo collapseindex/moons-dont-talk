@@ -1,5 +1,27 @@
 # Changelog
 
+### v0.6.0 (2026-09-07)
+
+- **Class distribution** in the dataset stage: every column that looks like a
+  class, counted over the whole file rather than the preview, as a bar with the
+  count and the share. A class under 5% is a WARN, because a class that rare is
+  hard to learn and easy to score well on by ignoring. Columns with more than 60
+  distinct values, or free text, are not classes and are not charted.
+- **Approval for configs somebody else wrote.** `mdt import` marks a config as
+  arriving from elsewhere; `mdt run` refuses until a person approves it; stage 2
+  of the app becomes a review screen showing what runs, on what, for how long
+  and at what cost. The approval is bound to the config hash, so editing one
+  number afterwards voids it and names the field. Written for agent-authored
+  jobs, where nobody has read the numbers yet.
+- The app serves its stylesheet once from `/assets/base.css` instead of inlining
+  39 KB of font into every page. Pages went from about 90 KB to 38 KB. The
+  standalone dashboard still embeds everything, because it has to.
+- Three server defects fixed, all found by the tests being flaky rather than by
+  reading: request bodies were not always read, so closing the connection sent
+  a reset instead of the response; a 302 carried no content-length; and the
+  listen backlog was the default 5. `do_GET` now answers with the traceback
+  instead of dropping the connection.
+
 ### v0.5.0 (2026-09-07)
 
 The five stages, in a browser.

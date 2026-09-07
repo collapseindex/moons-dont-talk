@@ -9,6 +9,7 @@ should use `tokens_escaped()`.
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 try:
     from ._font import font_css
@@ -122,6 +123,7 @@ REDUCED_MOTION = """
 """
 
 
+@lru_cache(maxsize=8)
 def stars(seed: int = 7, count: int = 44) -> str:
     """A deterministic starfield, so the sky does not jump when a page reloads."""
     import random
@@ -137,7 +139,11 @@ def stars(seed: int = 7, count: int = 44) -> str:
     return f'<div class="sky" aria-hidden="true">{"".join(out)}</div>'
 
 
+@lru_cache(maxsize=1)
 def base_css() -> str:
     """Font, tokens, the moon and the motion guard. Everything a page needs
-    before its own layout rules."""
+    before its own layout rules.
+
+    Cached: the font alone is about 39 KB of base64 and none of this varies, so
+    rebuilding it per request made every page render cost real CPU."""
     return font_css() + TOKENS + MOON_CSS + REDUCED_MOTION

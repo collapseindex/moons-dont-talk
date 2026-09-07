@@ -34,12 +34,18 @@ from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
-from .theme import base_css, moon_svg, stars
+from .approval import APPROVED, NOT_IMPORTED, approve, status as approval_status, summarise
+from .theme import MOON_CSS, REDUCED_MOTION, TOKENS, base_css, font_css, moon_svg, stars
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 PREVIEW_ROWS = 25
 MAX_SCAN_BYTES = 64 * 1024 * 1024      # do not read a 40 GB file to count its rows
+# A column with more distinct values than this is an identifier or free text, not
+# a class, and a bar chart of 8,000 bars tells nobody anything.
+MAX_CLASSES = 60
+CLASS_HINTS = ("label", "class", "category", "target", "kind", "type", "source",
+               "species", "split", "lang", "language", "intent", "sentiment", "answer")
 
 STAGES = [
     ("dataset", "Dataset", "point at a file, look at the rows, run the checks"),
@@ -73,7 +79,10 @@ class Session:
         if name == "dataset":
             return bool(self.dataset.get("ok"))
         if name == "setup":
-            return self.config_path.exists()
+            if not self.config_path.exists():
+                return False
+            st = approval_status(self.config_path)
+            return not st.blocks_run
         if name == "preflight":
             return bool(self.gate)
         if name == "training":
@@ -83,7 +92,25 @@ class Session:
         return False
 
 
+#: The session of last resort. A server carries its own (`server.session`), which
+#: is what the handler reads; this exists so `serve()` and a bare handler agree.
 SESSION: Optional[Session] = None
+
+
+class App(ThreadingHTTPServer):
+    """A server that owns its session, so two of them cannot share one."""
+
+    daemon_threads = True
+    # socketserver defaults to a backlog of 5. A browser opening a page while
+    # the training view is polling can exceed that, and a refused connection
+    # reads as "the server crashed" rather than "the queue was full".
+    request_queue_size = 128
+    allow_reuse_address = True
+
+    def __init__(self, addr, handler, session: "Session"):
+        super().__init__(addr, handler)
+        self.session = session
+        base_css()          # build the stylesheet once, before the first request
 
 
 # ---------------------------------------------------------------- dataset reading
@@ -103,6 +130,26 @@ def read_rows(path: Path, limit: int = PREVIEW_ROWS) -> dict[str, Any]:
     total = 0
     truncated = False
     malformed = 0
+    # value counts per column, capped: the moment a column exceeds MAX_CLASSES
+    # distinct values it stops being a class column and we stop paying for it
+    counts: dict[str, dict[str, int]] = {}
+    wide: set[str] = set()
+
+    def tally(row: dict[str, Any]) -> None:
+        for key, val in row.items():
+            if key in wide or isinstance(val, (dict, list)):
+                continue
+            text = "" if val is None else str(val)
+            if len(text) > 120:                       # free text, not a class
+                wide.add(key)
+                counts.pop(key, None)
+                continue
+            bucket = counts.setdefault(key, {})
+            if text not in bucket and len(bucket) >= MAX_CLASSES:
+                wide.add(key)
+                counts.pop(key, None)
+                continue
+            bucket[text] = bucket.get(text, 0) + 1
 
     try:
         if suffix in (".jsonl", ".ndjson", ".json"):
@@ -114,11 +161,15 @@ def read_rows(path: Path, limit: int = PREVIEW_ROWS) -> dict[str, Any]:
                     if not line:
                         continue
                     total += 1
-                    if len(rows) < limit:
-                        try:
-                            obj = json.loads(line)
-                            rows.append(obj if isinstance(obj, dict) else {"value": obj})
-                        except json.JSONDecodeError:
+                    try:
+                        obj = json.loads(line)
+                        if not isinstance(obj, dict):
+                            obj = {"value": obj}
+                        tally(obj)
+                        if len(rows) < limit:
+                            rows.append(obj)
+                    except json.JSONDecodeError:
+                        if len(rows) < limit:
                             malformed += 1
                             rows.append({"__malformed__": line[:200]})
                     if read > MAX_SCAN_BYTES:
@@ -132,8 +183,10 @@ def read_rows(path: Path, limit: int = PREVIEW_ROWS) -> dict[str, Any]:
                 reader = csv.DictReader(fh, delimiter=delim)
                 for i, row in enumerate(reader):
                     total += 1
+                    row = dict(row)
+                    tally(row)
                     if len(rows) < limit:
-                        rows.append(dict(row))
+                        rows.append(row)
                     if i % 5000 == 0 and fh.tell() > MAX_SCAN_BYTES:
                         truncated = True
                         break
@@ -153,7 +206,39 @@ def read_rows(path: Path, limit: int = PREVIEW_ROWS) -> dict[str, Any]:
         "ok": True, "path": str(path), "bytes": size, "rows_seen": total,
         "exact_count": not truncated, "columns": columns, "preview": rows,
         "malformed_in_preview": malformed,
+        "distributions": distributions(counts, total, columns),
     }
+
+
+def distributions(counts: dict[str, dict[str, int]], total: int,
+                  columns: list[str]) -> list[dict[str, Any]]:
+    """Columns that look like classes, with their counts and shares.
+
+    A column qualifies when it has between two and MAX_CLASSES distinct values.
+    Columns whose names say "label" or "split" come first, because those are the
+    ones whose balance actually decides whether a run is worth starting."""
+    out = []
+    for key, bucket in counts.items():
+        if not (2 <= len(bucket) <= MAX_CLASSES):
+            continue
+        seen = sum(bucket.values())
+        values = sorted(bucket.items(), key=lambda kv: (-kv[1], kv[0]))
+        biggest = values[0][1]
+        out.append({
+            "column": key,
+            "distinct": len(bucket),
+            "counted": seen,
+            "hinted": any(h in key.lower() for h in CLASS_HINTS),
+            "values": [
+                {"value": v, "count": c,
+                 "pct": (c / seen * 100) if seen else 0.0,
+                 "rel": (c / biggest) if biggest else 0.0}
+                for v, c in values
+            ],
+        })
+    out.sort(key=lambda d: (not d["hinted"], d["distinct"], columns.index(d["column"])
+                            if d["column"] in columns else 99))
+    return out
 
 
 def quick_checks(info: dict[str, Any], path: Path) -> list[dict[str, str]]:
@@ -195,6 +280,22 @@ def quick_checks(info: dict[str, Any], path: Path) -> list[dict[str, str]]:
             "every column varies across the preview" if not flat
             else "constant across the preview: " + ", ".join(flat[:6]))
 
+    dists = info.get("distributions") or []
+    labelled = [d for d in dists if d["hinted"]] or dists[:1]
+    if not labelled:
+        add("UNAVAILABLE", "class-balance",
+            "no column looks like a class: every column is unique, free text, or "
+            f"has more than {MAX_CLASSES} distinct values")
+    else:
+        d = labelled[0]
+        smallest = d["values"][-1]
+        status = "PASS" if smallest["pct"] >= 5 else "WARN"
+        add(status, "class-balance",
+            f"{d['column']}: {d['distinct']} classes, smallest is "
+            f"{smallest['value'] or '(empty)'} at {smallest['pct']:.1f}%"
+            + ("" if status == "PASS" else "; a class this rare is hard to learn and easy to "
+                                           "score well on by ignoring"))
+
     add("UNAVAILABLE", "dinostomp",
         "the full battery (near-duplicates, split leakage, answer leakage, label balance) "
         "runs in dinostomp; this page does not shell out to it yet")
@@ -219,8 +320,8 @@ def layout(active: str, body: str, session: Optional[Session]) -> str:
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(active)} · mdt</title>
+<link rel="stylesheet" href="/assets/base.css">
 <style>
-{base_css()}
 * {{ box-sizing:border-box; }}
 body {{ margin:0; background:var(--bg); color:var(--ink);
        font:15px/1.6 Fredoka,ui-rounded,ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif;
@@ -289,6 +390,25 @@ td.mono, .mono {{ font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospa
    background-image:linear-gradient(90deg,transparent 0 6px,rgba(255,255,255,.22) 6px 8px);
    background-size:8px 100%; animation:crawl 1.1s linear infinite; }}
 @keyframes crawl {{ to {{ background-position:8px 0; }} }}
+table.kv td {{ white-space:normal; }}
+table.kv td.k {{ color:var(--ink3); width:190px; font-size:12px; text-transform:uppercase;
+                letter-spacing:.04em; }}
+table.kv td.money {{ font-weight:600; color:var(--warn); }}
+.banner {{ border-left:3px solid var(--accent); background:var(--panel); padding:10px 14px;
+          border-radius:0 6px 6px 0; margin-bottom:12px; font-size:14px; }}
+.banner.stale {{ border-left-color:var(--fail); }}
+.dist-h {{ display:flex; justify-content:space-between; align-items:baseline; gap:12px;
+           margin-bottom:8px; }}
+.dist {{ display:grid; grid-template-columns:minmax(90px,190px) 1fr 52px 68px; gap:10px;
+        align-items:center; font-size:13px; padding:2px 0; }}
+.dist .k {{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink2); }}
+.dist .track {{ background:var(--track); border-radius:2px; height:14px; overflow:hidden; }}
+.dist .track i {{ display:block; height:100%; background:var(--accent); border-radius:2px;
+                 animation:grow .5s ease-out both; transform-origin:left; }}
+@keyframes grow {{ from {{ transform:scaleX(0); }} }}
+.dist .v {{ text-align:right; font-variant-numeric:tabular-nums; font-weight:600; }}
+.dist .n {{ text-align:right; font-variant-numeric:tabular-nums; color:var(--ink3);
+           font-size:12px; }}
 pre {{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; white-space:pre-wrap;
       margin:0; color:var(--ink2); max-height:320px; overflow:auto; }}
 </style></head><body>
@@ -333,6 +453,23 @@ async function inspect() {{
     + stat('Columns', j.columns.length)
     + stat('Size', (j.bytes/1048576).toFixed(2) + ' MB')
     + '</div></div>';
+  if (j.distributions && j.distributions.length) {{
+    h += '<h2>Classes</h2>';
+    for (const d of j.distributions) {{
+      h += '<div class="panel"><div class="dist-h"><b>' + esc(d.column) + '</b>'
+        + '<span class="note">' + d.distinct + ' distinct'
+        + (d.counted < j.rows_seen ? ' · counted over ' + d.counted.toLocaleString() + ' rows' : '')
+        + '</span></div>';
+      for (const v of d.values) {{
+        h += '<div class="dist"><span class="k" title="' + esc(v.value) + '">'
+          + esc(v.value === '' ? '(empty)' : v.value) + '</span>'
+          + '<span class="track"><i style="width:' + (v.rel*100).toFixed(2) + '%"></i></span>'
+          + '<span class="v">' + v.pct.toFixed(1) + '%</span>'
+          + '<span class="n">' + v.count.toLocaleString() + '</span></div>';
+      }}
+      h += '</div>';
+    }}
+  }}
   h += '<h2>Checks</h2><div class="panel"><table><tbody>';
   for (const c of j.checks) h += '<tr><td class="st ' + c.status + '"><span class="dot"></span>'
     + c.status + '</td><td class="mono">' + esc(c.check) + '</td><td>' + esc(c.detail) + '</td></tr>';
@@ -359,7 +496,77 @@ function esc(x) {{ return String(x).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'
     return layout("dataset", body, s)
 
 
+def page_review(s: Session, st) -> str:
+    """What an agent proposed, and the one button that lets it run.
+
+    The form is not shown here on purpose. If the reviewer can edit the numbers
+    in the same motion as approving them, the approval stops meaning "I read
+    this" and starts meaning "I was here". Editing is a separate act: change the
+    file, and the approval voids itself."""
+    from .config import ConfigError, load_config
+
+    try:
+        cfg = load_config(s.config_path)
+        shown = summarise(cfg)
+        problem = ""
+    except ConfigError as exc:
+        shown, problem = {}, str(exc)
+
+    imp = st.imported or {}
+    rows = "".join(
+        f'<tr><td class="k">{html.escape(k)}</td>'
+        f'<td class="{"money" if k.startswith("stops") or "rate" in k else ""}">'
+        f"{html.escape(str(v))}</td></tr>"
+        for k, v in shown.items()
+    )
+    raw = s.config_path.read_text(encoding="utf-8") if s.config_path.exists() else ""
+    banner = (
+        f'<div class="banner {"stale" if st.state != APPROVED else ""}">'
+        f"<b>{'This config changed after it was approved.' if st.state == 'STALE' else 'Somebody else wrote this config.'}</b> "
+        f"{html.escape(st.detail)}</div>"
+    )
+    note = f'<p class="note">Note from the author: {html.escape(imp["note"])}</p>' if imp.get("note") else ""
+    err = f'<div class="err">{html.escape(problem)}</div>' if problem else ""
+
+    body = f"""<h1>2 · Review</h1>
+<p class="lede">This job was written by <b>{html.escape(str(imp.get("by", "someone else")))}</b>
+and imported on {html.escape(str(imp.get("imported_at", "an unknown date")))}. Nothing will run
+until you say so. Read the numbers, especially the last three.</p>
+{banner}{note}{err}
+<h2>What will happen</h2>
+<div class="panel"><table class="kv"><tbody>{rows}</tbody></table></div>
+<h2>The config, exactly as it will be used</h2>
+<div class="panel"><pre>{html.escape(raw)}</pre></div>
+<div class="panel">
+  <div class="row" style="grid-template-columns:1fr auto auto; align-items:end">
+    <div><label for="who">Your name, for the record</label><input id="who" placeholder="alex"></div>
+    <button onclick="ok()">Approve this run</button>
+    <a href="/dataset"><button class="ghost" type="button">Not yet</button></a>
+  </div>
+  <p class="note" style="margin:12px 0 0">Approval is bound to the exact bytes above. Change one
+  number afterwards and it voids itself, naming the field that moved. It is a record of what you
+  read, not a security control.</p>
+</div>
+<div id="out"></div>
+<script>
+async function ok() {{
+  const r = await fetch('/api/approve', {{method:'POST', headers:{{'content-type':'application/json'}},
+      body: JSON.stringify({{by: document.getElementById('who').value.trim()}})}});
+  const j = await r.json();
+  document.getElementById('out').innerHTML = j.ok
+    ? '<div class="panel"><b class="PASS">Approved.</b> Bound to ' + j.sha.slice(0,16)
+      + '.</div><p><a href="/preflight"><button>Next: preflight →</button></a></p>'
+    : '<div class="err">' + j.error + '</div>';
+}}
+</script>"""
+    return layout("setup", body, s)
+
+
 def page_setup(s: Session) -> str:
+    if s.config_path.exists():
+        st = approval_status(s.config_path)
+        if st.blocks_run:
+            return page_review(s, st)
     c = s.config
     train = c.get("train", {})
     params = c.get("params", {})
@@ -582,6 +789,10 @@ def write_config(cfg: dict[str, Any], path: Path) -> str:
 # ---------------------------------------------------------------- the server
 class Handler(BaseHTTPRequestHandler):
     server_version = f"mdt/{__version__}"
+    # HTTP/1.0, one connection per request. Every page inlines its font, styles
+    # and script, so there are no subresources for keep-alive to save, and a
+    # persistent connection on a threaded server is a way to hang instead.
+    _body: Optional[bytes] = None
 
     def log_message(self, fmt: str, *args: Any) -> None:  # quiet by default
         pass
@@ -601,29 +812,76 @@ class Handler(BaseHTTPRequestHandler):
     def json_out(self, obj: Any, code: int = 200) -> None:
         self._send(code, json.dumps(obj, default=str).encode("utf-8"), "application/json")
 
+    def drain(self) -> bytes:
+        """Read the whole request body, always, even for routes that ignore it.
+
+        Leaving bytes unread and then closing the connection makes the OS answer
+        the client with a reset instead of the response: on Windows that is
+        WinError 10054, and it looks like the server crashed. It did not; it was
+        rude. Read first, then answer."""
+        if self._body is None:
+            n = int(self.headers.get("content-length") or 0)
+            self._body = self.rfile.read(n) if n > 0 else b""
+        return self._body
+
     def read_json(self) -> dict[str, Any]:
-        n = int(self.headers.get("content-length") or 0)
-        if not n:
+        raw = self.drain()
+        if not raw:
             return {}
         try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
+            return json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             return {}
 
     # ---- routes
+    @property
+    def session(self) -> "Session":
+        s = getattr(self.server, "session", None) or SESSION
+        if s is None:
+            raise RuntimeError("no session; start the app with serve()")
+        return s
+
     def do_GET(self) -> None:  # noqa: N802
-        s = SESSION
-        assert s is not None
+        """A page that raises must still answer. Without this the exception
+        escapes to socketserver, the socket closes with nothing written, and the
+        browser reports a connection reset, which looks like the server died."""
+        try:
+            self._get()
+        except Exception as exc:
+            traceback.print_exc()
+            self.html(
+                "<!doctype html><meta charset=utf-8><title>error</title>"
+                f"<pre style='font:14px monospace;padding:24px;white-space:pre-wrap'>"
+                f"{html.escape(traceback.format_exc())}</pre>", 500)
+
+    def _get(self) -> None:
+        self.drain()
+        s = self.session
         path = urlparse(self.path).path
         if path == "/":
+            # content-length matters even with no body: under keep-alive the
+            # client waits for one it was never told the size of.
             self.send_response(302)
             self.send_header("location", "/dataset")
+            self.send_header("content-length", "0")
             self.end_headers()
             return
         pages = {"/dataset": page_dataset, "/setup": page_setup, "/preflight": page_preflight,
                  "/training": page_training, "/after": page_after}
         if path in pages:
             return self.html(pages[path](s))
+        if path == "/assets/base.css":
+            # Served once and cached, rather than inlined into every page. The
+            # standalone dashboard has no choice but to embed it; an app does,
+            # and 39 KB of base64 on every request is 39 KB it does not need.
+            body = base_css().encode("utf-8")
+            self.send_response(200)
+            self.send_header("content-type", "text/css; charset=utf-8")
+            self.send_header("content-length", str(len(body)))
+            self.send_header("cache-control", "max-age=86400")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/api/train/status":
             return self.json_out(self.train_status(s))
         if path == "/dashboard":
@@ -634,9 +892,9 @@ class Handler(BaseHTTPRequestHandler):
         self.html(layout("dataset", "<h1>Not found</h1>", s), 404)
 
     def do_POST(self) -> None:  # noqa: N802
-        s = SESSION
-        assert s is not None
+        s = self.session
         path = urlparse(self.path).path
+        self.drain()               # before anything can return early
         try:
             if path == "/api/dataset":
                 body = self.read_json()
@@ -655,6 +913,18 @@ class Handler(BaseHTTPRequestHandler):
                 text = write_config(cfg, s.config_path)
                 s.config = cfg
                 return self.json_out({"ok": True, "path": str(s.config_path), "yaml": text})
+
+            if path == "/api/approve":
+                if not s.config_path.exists():
+                    return self.json_out({"ok": False, "error": "no config to approve"}, 400)
+                from .config import ConfigError, load_config
+                try:
+                    cfg = load_config(s.config_path)
+                except ConfigError as exc:
+                    return self.json_out({"ok": False, "error": str(exc)}, 400)
+                rec = approve(s.config_path, by=(self.read_json().get("by") or ""),
+                              shown=summarise(cfg))
+                return self.json_out({"ok": True, "sha": rec["config_sha256"]})
 
             if path == "/api/gate":
                 return self.json_out(self.run_gate(s))
@@ -755,7 +1025,7 @@ def serve(work_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True) -
         except Exception:
             pass
 
-    httpd = ThreadingHTTPServer((HOST, port), Handler)
+    httpd = App((HOST, port), Handler, SESSION)
     url = f"http://{HOST}:{port}/"
     print(f"moons-dont-talk v{__version__}")
     print(f"  working directory: {work_dir}")
