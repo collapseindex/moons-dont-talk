@@ -89,15 +89,39 @@ class Session:
         if name == "setup":
             if not self.config_path.exists():
                 return False
-            st = approval_status(self.config_path)
-            return not st.blocks_run
+            return not approval_status(self.config_path).blocks_run
         if name == "preflight":
-            return bool(self.gate)
-        if name == "training":
-            return self.run_result is not None
-        if name == "after":
+            return bool(self.gate and self.gate.get("ok") and self.gate.get("verdict") != "FAIL")
+        if name in ("training", "after"):
             return self.run_result is not None
         return False
+
+    def stage_ready(self, name: str) -> bool:
+        """Whether this step can be worked on yet.
+
+        A later stage is not hidden, because hiding it would leave someone
+        wondering what the tool even does. It is marked as waiting, and says
+        what it is waiting for, which is a different thing."""
+        order = [n for n, _, _ in STAGES]
+        if name not in order:
+            return True
+        i = order.index(name)
+        if i == 0:
+            return True
+        return self.stage_done(order[i - 1])
+
+    def waiting_on(self, name: str) -> str:
+        order = [n for n, _, _ in STAGES]
+        i = order.index(name) if name in order else 0
+        if i == 0 or self.stage_ready(name):
+            return ""
+        prev = order[i - 1]
+        return {
+            "dataset": "pick a dataset first",
+            "setup": "write the config first",
+            "preflight": "the gate has to pass first",
+            "training": "run it first",
+        }.get(prev, f"finish {prev} first")
 
 
 #: The session of last resort. A server carries its own (`server.session`), which
@@ -406,13 +430,15 @@ def layout(active: str, body: str, session: Optional[Session]) -> str:
     nav = []
     for i, (slug, title, blurb) in enumerate(STAGES, start=1):
         done = session.stage_done(slug) if session else False
+        ready = session.stage_ready(slug) if session else (i == 1)
         cls = " active" if slug == active else ""
-        cls += " done" if done else ""
-        tick = '<span class="tick">✓</span>' if done else f'<span class="num">{i}</span>'
+        cls += " done" if done else (" waiting" if not ready else "")
+        tick = '<span class="tick">&#10003;</span>' if done else f'<span class="num">{i}</span>'
+        note = "" if ready else f' · {html.escape(session.waiting_on(slug))}'
         nav.append(
             f'<a class="step{cls}" href="/{slug}">{tick}'
             f'<span class="lbl"><b>{html.escape(title)}</b>'
-            f'<em>{html.escape(blurb)}</em></span></a>'
+            f'<em>{html.escape(blurb)}{note}</em></span></a>'
         )
     side = "".join(
         f'<a class="step side{" active" if slug == active else ""}" href="/{slug}">'
@@ -420,6 +446,7 @@ def layout(active: str, body: str, session: Optional[Session]) -> str:
         f"<em>{html.escape(blurb)}</em></span></a>"
         for slug, title, blurb in SIDE_PAGES
     )
+    from .pages_dataset import CSS as DATASET_CSS
     where = session.work_dir if session else Path(".")
     return f"""<!doctype html>
 <html lang="en"><head>
@@ -445,6 +472,10 @@ aside .brand em {{ display:block; font-style:normal; font-size:11px; color:var(-
   display:grid; place-items:center; font-size:11px; font-weight:600;
   background:var(--rule); color:var(--ink2); margin-top:1px; }}
 .step.done .tick {{ background:var(--pass); color:var(--bg); }}
+.step.waiting {{ opacity:.55; }}
+.step.waiting .num {{ background:transparent; border:1px dashed var(--ink3); color:var(--ink3); }}
+.waitbar {{ border-left:3px solid var(--warn); background:var(--panel); padding:10px 14px;
+           border-radius:0 6px 6px 0; margin-bottom:14px; font-size:14px; }}
 .step.active .num {{ background:var(--accent); color:var(--bg); }}
 .step .lbl b {{ font-size:14px; font-weight:600; display:block; }}
 .step .lbl em {{ font-style:normal; font-size:11.5px; color:var(--ink3); line-height:1.35;
@@ -498,7 +529,7 @@ td.mono, .mono {{ font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospa
    background-image:linear-gradient(90deg,transparent 0 6px,rgba(255,255,255,.22) 6px 8px);
    background-size:8px 100%; animation:crawl 1.1s linear infinite; }}
 @keyframes crawl {{ to {{ background-position:8px 0; }} }}
-.tabs {{ display:flex; gap:6px; margin-bottom:14px; }}
+.tabs {{ display:flex; gap:6px; margin-bottom:14px; }}{DATASET_CSS}
 .tab {{ background:transparent; color:var(--ink2); border:1px solid var(--rule);
        padding:7px 14px; font-size:13px; }}
 .tab.on {{ background:var(--accent); color:var(--bg); border-color:var(--accent); }}
@@ -550,236 +581,37 @@ pre {{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; white-
   <div class="foot">Serving on {HOST} only. Nothing is uploaded anywhere.</div>
 </aside>
 <main>{body}</main>
+<script>
+// Controls say what they do with data-fn / data-go and this dispatches them.
+// Nothing writes JavaScript inside an HTML attribute: that is how a quote once
+// collapsed inside a Python string and stopped every button on a page working.
+document.addEventListener('click', function (ev) {{
+  var el = ev.target.closest('[data-go],[data-fn]');
+  if (!el) return;
+  if (el.dataset.go) {{ ev.preventDefault(); location.href = el.dataset.go; return; }}
+  var fn = window[el.dataset.fn];
+  if (typeof fn === 'function') {{ ev.preventDefault(); fn(el.dataset.arg); }}
+}});
+document.addEventListener('change', function (ev) {{
+  var el = ev.target;
+  if (!el.dataset || !el.dataset.fnChange) return;
+  var fn = window[el.dataset.fnChange];
+  if (typeof fn === 'function') fn(el.value);
+}});
+</script>
 </body></html>"""
 
 
 def page_dataset(s: Session) -> str:
-    d = s.dataset
-    have = bool(d.get("ok"))
-    path_val = html.escape(str(d.get("path", "")))
-    ok, dino_note = dinostomp_available()
-    dino_btn = ('<button class="ghost" onclick="battery()">Run the full battery</button>'
-                if ok else "")
-    dino_line = (f'<span class="note" style="margin-left:10px">{html.escape(dino_note)}</span>'
-                 if ok else
-                 f'<p class="note">{html.escape(dino_note)}</p>')
+    from . import pages_dataset as pd
 
-    body = f"""<h1>1 · Dataset</h1>
-<p class="lede">A dataset is a file on this machine. Point at one, or pull one down from
-Hugging Face and it becomes a file on this machine too. Nothing is uploaded anywhere.</p>
-
-<div class="panel">
-  <div class="tabs">
-    <button class="tab on" id="t-local" onclick="tab('local')">A file here</button>
-    <button class="tab" id="t-hf" onclick="tab('hf')">Hugging Face</button>
-  </div>
-
-  <div id="pane-local">
-    <label for="p">Path to the dataset</label>
-    <div class="row" style="grid-template-columns:1fr auto">
-      <input id="p" placeholder="data/train.jsonl" value="{path_val}">
-      <button onclick="inspect()">Look at it</button>
-    </div>
-    <p class="note">JSONL, NDJSON, CSV and TSV are read directly, in place.</p>
-  </div>
-
-  <div id="pane-hf" style="display:none">
-    <div class="row" style="grid-template-columns:1fr auto">
-      <div><label for="hfid">Dataset id</label>
-        <input id="hfid" placeholder="stanfordnlp/imdb"></div>
-      <div style="align-self:end"><button onclick="splits()">Find the splits</button></div>
-    </div>
-    <div id="hfsplits"></div>
-    <p class="note"><b>This is the one outbound request the app makes</b>, and only when you
-    ask for it. The rows are written to a local file and everything after that treats it as
-    what it is: a file here.</p>
-  </div>
-</div>
-
-<div id="out">{"" if have else ""}</div>
-
-<script>
-let LAST = null;          // the rows as loaded, so edits can be described against them
-let EDITS = {{delete: new Set(), set: {{}}}};
-
-function tab(which) {{
-  document.getElementById('pane-local').style.display = which === 'local' ? 'block' : 'none';
-  document.getElementById('pane-hf').style.display = which === 'hf' ? 'block' : 'none';
-  document.getElementById('t-local').className = 'tab' + (which === 'local' ? ' on' : '');
-  document.getElementById('t-hf').className = 'tab' + (which === 'hf' ? ' on' : '');
-}}
-
-async function splits() {{
-  const id = v('hfid');
-  if (!id) return;
-  const el = document.getElementById('hfsplits');
-  el.innerHTML = '<p class="note">asking Hugging Face…</p>';
-  const j = await post('/api/hf/splits', {{dataset: id}});
-  if (!j.ok) {{ el.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }}
-  let opts = '';
-  for (const sp of j.splits) opts += '<option value="' + esc(sp.config) + '|' + esc(sp.split)
-    + '">' + esc(sp.config) + ' · ' + esc(sp.split) + '</option>';
-  el.innerHTML = '<div class="row" style="grid-template-columns:2fr 1fr auto;margin-top:10px">'
-    + '<div><label>Split</label><select id="hfsplit">' + opts + '</select></div>'
-    + '<div><label for="hfn">Rows</label><input id="hfn" type="number" value="500"></div>'
-    + '<div style="align-self:end"><button onclick="grab()">Download</button></div></div>';
-}}
-
-async function grab() {{
-  const sel = document.getElementById('hfsplit').value.split('|');
-  const out = document.getElementById('out');
-  out.innerHTML = '<div class="panel">Downloading…</div>';
-  const j = await post('/api/hf/fetch', {{dataset: v('hfid'), config: sel[0], split: sel[1],
-                                          n: +v('hfn')}});
-  if (!j.ok) {{ out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }}
-  document.getElementById('p').value = j.rel;
-  tab('local');
-  inspect();
-}}
-
-async function inspect() {{
-  const path = v('p');
-  if (!path) return;
-  const out = document.getElementById('out');
-  out.innerHTML = '<div class="panel">Reading…</div>';
-  const j = await post('/api/dataset', {{path}});
-  if (!j.ok) {{ out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }}
-  LAST = j;
-  EDITS = {{delete: new Set(), set: {{}}}};
-  render();
-}}
-
-function render() {{
-  const j = LAST;
-  let h = '<h2>What is in it</h2><div class="panel"><div class="row">'
-    + stat('Rows', j.rows_seen.toLocaleString() + (j.exact_count ? '' : '+'))
-    + stat('Columns', j.columns.length)
-    + stat('Size', (j.bytes/1048576).toFixed(2) + ' MB') + '</div></div>';
-
-  if (j.distributions && j.distributions.length) {{
-    h += '<h2>Classes</h2>';
-    for (const d of j.distributions) {{
-      h += '<div class="panel"><div class="dist-h"><b>' + esc(d.column) + '</b>'
-        + '<span class="note">' + d.distinct + ' distinct'
-        + (d.counted < j.rows_seen ? ' · counted over ' + d.counted.toLocaleString() + ' rows' : '')
-        + '</span></div>';
-      for (const val of d.values) {{
-        h += '<div class="dist"><span class="k" title="' + esc(val.value) + '">'
-          + esc(val.value === '' ? '(empty)' : val.value) + '</span>'
-          + '<span class="track"><i style="width:' + (val.rel*100).toFixed(2) + '%"></i></span>'
-          + '<span class="v">' + val.pct.toFixed(1) + '%</span>'
-          + '<span class="n">' + val.count.toLocaleString() + '</span></div>';
-      }}
-      h += '</div>';
-    }}
-  }}
-
-  h += '<h2>Quick checks</h2><div class="panel"><table><tbody>';
-  for (const c of j.checks) h += '<tr><td class="st ' + c.status + '"><span class="dot"></span>'
-    + c.status + '</td><td class="mono">' + esc(c.check) + '</td><td>' + esc(c.detail) + '</td></tr>';
-  h += '</tbody></table><p style="margin:12px 0 0">{dino_btn}{dino_line}</p>'
-    + '<div id="battery"></div></div>';
-
-  h += '<h2>First ' + j.preview.length + ' rows</h2>'
-    + '<p class="lede">Change a value or tick a row to drop it. Saving writes a <b>new</b> file '
-    + 'and leaves this one alone, because a receipt fingerprints the data behind a run.</p>'
-    + '<div class="panel"><table class="edit"><thead><tr><th class="drop">drop</th><th>#</th>';
-  for (const c of j.columns) h += '<th>' + esc(c) + '</th>';
-  h += '</tr></thead><tbody>';
-  for (let i = 0; i < j.preview.length; i++) {{
-    const row = j.preview[i];
-    h += '<tr id="r' + i + '"><td class="drop"><input type="checkbox" onchange="drop(' + i + ',this)">'
-      + '</td><td class="note">' + i + '</td>';
-    for (const c of j.columns) {{
-      let val = row[c]; if (val === undefined) val = '';
-      const isObj = (typeof val === 'object' && val !== null);
-      if (isObj) h += '<td class="mono note" title="nested value, not editable here">'
-        + esc(JSON.stringify(val).slice(0,80)) + '</td>';
-      else h += '<td><input class="cell" value="' + esc(String(val)) + '" '
-        + 'oninput="edit(' + i + ',\'' + esc(c) + '\',this.value)"></td>';
-    }}
-    h += '</tr>';
-  }}
-  h += '</tbody></table></div>';
-  h += '<div class="panel" id="savebar" style="display:none">'
-    + '<div class="row" style="grid-template-columns:1fr auto auto;align-items:end">'
-    + '<div><label for="dest">Save the edited copy as</label>'
-    + '<input id="dest" value="' + esc(suggest(j.path)) + '"></div>'
-    + '<button onclick="save()">Save a new file</button>'
-    + '<button class="ghost" onclick="reset()">Discard edits</button></div>'
-    + '<p class="note" id="editnote"></p></div>';
-  h += '<p><a href="/setup"><button>Next: pick a model →</button></a></p>';
-  document.getElementById('out').innerHTML = h;
-}}
-
-function suggest(p) {{
-  const dot = p.lastIndexOf('.');
-  const base = dot > 0 ? p.slice(0, dot) : p;
-  const ext = dot > 0 ? p.slice(dot) : '';
-  return base.split(/[\\\\/]/).pop() + '.edited' + ext;
-}}
-function drop(i, box) {{
-  if (box.checked) EDITS.delete.add(i); else EDITS.delete.delete(i);
-  document.getElementById('r' + i).style.opacity = box.checked ? '.35' : '1';
-  touched();
-}}
-function edit(i, col, value) {{
-  EDITS.set[i] = EDITS.set[i] || {{}};
-  EDITS.set[i][col] = value;
-  touched();
-}}
-function touched() {{
-  const n = EDITS.delete.size, m = Object.keys(EDITS.set).length;
-  document.getElementById('savebar').style.display = (n || m) ? 'block' : 'none';
-  document.getElementById('editnote').textContent =
-    n + ' row(s) dropped, ' + m + ' row(s) changed. The original file is not modified.';
-}}
-function reset() {{ EDITS = {{delete: new Set(), set: {{}}}}; render(); }}
-
-async function save() {{
-  const j = await post('/api/dataset/edit', {{
-    source: LAST.path, dest: v('dest'),
-    edits: {{delete: [...EDITS.delete], set: EDITS.set}}
-  }});
-  const note = document.getElementById('editnote');
-  if (!j.ok) {{ note.innerHTML = '<span class="FAIL">' + esc(j.error) + '</span>'; return; }}
-  note.innerHTML = 'wrote <span class="mono">' + esc(j.path) + '</span>: ' + j.kept
-    + ' rows kept, ' + j.removed + ' dropped, ' + j.changed + ' changed. Loading it…';
-  document.getElementById('p').value = j.rel;
-  setTimeout(inspect, 400);
-}}
-
-async function battery() {{
-  const el = document.getElementById('battery');
-  el.innerHTML = '<p class="note">running the battery…</p>';
-  const j = await post('/api/dataset/stomp', {{path: LAST.path}});
-  if (!j.ok) {{ el.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }}
-  const c = j.counts || {{}};
-  let h = '<h3 class="chart-h">' + j.total + ' checks · ' + (c.fail||0) + ' fail, '
-    + (c.warn||0) + ' warn, ' + (c.pass||0) + ' pass, ' + ((c['n/a']||0)) + ' n/a</h3>'
-    + '<table><tbody>';
-  const cls = {{fail:'FAIL', warn:'WARN', pass:'PASS'}};
-  for (const f of j.findings) {{
-    if (f.level === 'n/a' || f.level === 'unavailable') continue;
-    h += '<tr><td class="st ' + (cls[f.level] || 'NA') + '"><span class="dot"></span>'
-      + f.level + '</td><td class="mono">' + esc(f.slug) + '</td><td>' + esc(f.detail) + '</td></tr>';
-  }}
-  h += '</tbody></table><p class="note">Only the checks that had something to say are listed; '
-    + ((c['n/a']||0)) + ' did not apply to this file.</p>';
-  el.innerHTML = h;
-}}
-
-async function post(url, body) {{
-  const r = await fetch(url, {{method:'POST', headers:{{'content-type':'application/json'}},
-                              body: JSON.stringify(body)}});
-  return await r.json();
-}}
-function stat(k,v) {{ return '<div><label>'+k+'</label><div class="big" style="font-size:24px">'+v+'</div></div>'; }}
-function v(id) {{ const e = document.getElementById(id); return e ? e.value.trim() : ''; }}
-function esc(x) {{ return String(x).replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]); }}
-{"inspect();" if have else ""}
-</script>"""
-    return layout("dataset", body, s)
+    ok, note = dinostomp_available()
+    autoload = str(s.dataset.get("path", "")) if s.dataset.get("ok") else ""
+    body = pd.markup(str(s.dataset.get("path", "")), ok, note)
+    battery = ('<button class="ghost" data-act="battery">Run the full battery</button>'
+               f'<span class="note" style="margin-left:10px">{html.escape(note)}</span>'
+               if ok else f'<span class="note">{html.escape(note)}</span>')
+    return layout("dataset", body + f"<script>{pd.script(battery, autoload)}</script>", s)
 
 
 def page_review(s: Session, st) -> str:
@@ -826,7 +658,7 @@ until you say so. Read the numbers, especially the last three.</p>
 <div class="panel">
   <div class="row" style="grid-template-columns:1fr auto auto; align-items:end">
     <div><label for="who">Your name, for the record</label><input id="who" placeholder="alex"></div>
-    <button onclick="ok()">Approve this run</button>
+    <button data-fn="ok">Approve this run</button>
     <a href="/dataset"><button class="ghost" type="button">Not yet</button></a>
   </div>
   <p class="note" style="margin:12px 0 0">Approval is bound to the exact bytes above. Change one
@@ -835,7 +667,7 @@ until you say so. Read the numbers, especially the last three.</p>
 </div>
 <div id="out"></div>
 <script>
-async function ok() {{
+window.ok = async function () {{
   const r = await fetch('/api/approve', {{method:'POST', headers:{{'content-type':'application/json'}},
       body: JSON.stringify({{by: document.getElementById('who').value.trim()}})}});
   const j = await r.json();
@@ -912,7 +744,7 @@ hand instead if you would rather.</p>
   <h2>What it starts from</h2>
   <div class="row">
     <div><label for="msource">Where the model comes from</label>
-      <select id="msource" onchange="srcChanged()">
+      <select id="msource" data-fn-change="srcChanged">
         <option value="hf"{" selected" if source == "hf" else ""}>Hugging Face repo</option>
         <option value="local"{" selected" if source == "local" else ""}>a path on this machine</option>
         <option value="api">an API endpoint</option>
@@ -943,12 +775,12 @@ hand instead if you would rather.</p>
   <h2>Anything your trainer reads from <span class="mono">ctx.get(...)</span></h2>
   <div><label for="extra">params, as JSON</label>
     <input id="extra" class="mono" value='{html.escape(json.dumps(params or {"rank": 16}))}'></div>
-  <p style="margin-top:16px"><button onclick="save()">Write mdt.yaml</button>
+  <p style="margin-top:16px"><button data-fn="save">Write mdt.yaml</button>
      <span id="saved" class="note"></span></p>
 </div>
 <div id="preview"></div>
 <script>
-function srcChanged() {{
+window.srcChanged = function () {{
   const src = v('msource');
   const lbl = document.getElementById('mlabel');
   const inp = document.getElementById('model');
@@ -965,7 +797,7 @@ function trainerSpec() {{
     return document.getElementById('trainer_other').value.trim();
   return el ? el.value.trim() : '';
 }}
-async function save() {{
+window.save = async function () {{
   const body = {{
     trainer: trainerSpec(), model: v('model'), revision: v('rev'),
     max_steps: +v('steps'), batch: +v('batch'), grad_accum: +v('accum'),
@@ -1012,14 +844,15 @@ touches no GPU. The full gate also launches your trainer for a few real steps, w
 a checkpoint, restores it in a fresh process, and projects the cost, then issues a
 receipt. The full one is the one that catches a trainer that does not run.</p>
 <div class="panel">
-  <button onclick="gate(false)">Quick pass</button>
-  <button class="ghost" onclick="gate(true)" style="margin-left:8px">Full gate, with the canary</button>
+  <button data-fn="gate" data-arg="">Quick pass</button>
+  <button class="ghost" data-fn="gate" data-arg="full" style="margin-left:8px">Full gate, with the canary</button>
   <span class="note" id="hint" style="margin-left:10px">reads mdt.yaml from the working directory</span>
 </div>
 <div id="out"></div>
 <script>
 let poll = null;
-async function gate(full) {
+window.gate = async function (arg) {
+  const full = (arg === 'full');
   document.getElementById('hint').textContent = full
     ? 'launching your trainer for a few steps…' : 'checking…';
   document.getElementById('out').innerHTML = '<div class="panel">Working…</div>';
@@ -1063,8 +896,8 @@ def page_training(s: Session) -> str:
 from one if the process dies, stops at your budget, and kills it if it hangs.</p>
 <div id="hero"></div>
 <div class="panel">
-  <button id="go" onclick="start()">Start the run</button>
-  <button id="stop" class="ghost" onclick="stop()" style="margin-left:8px" disabled>Stop</button>
+  <button id="go" data-fn="start">Start the run</button>
+  <button id="stop" class="ghost" data-fn="halt" style="margin-left:8px" disabled>Stop</button>
   <span class="note" style="margin-left:10px" id="hint">the gate runs again first</span>
 </div>
 <div id="charts"></div>
@@ -1072,14 +905,14 @@ from one if the process dies, stops at your budget, and kills it if it hangs.</p
 <h2>Log</h2><div class="panel"><pre id="log">not started</pre></div>
 <script>
 let timer = null;
-async function start() {
+window.start = async function () {
   document.getElementById('go').disabled = true;
   document.getElementById('stop').disabled = false;
   document.getElementById('hint').textContent = 'running…';
   await fetch('/api/train', {method:'POST'});
   timer = setInterval(poll, 1500); poll();
 }
-async function stop() {
+window.halt = async function () {
   document.getElementById('stop').disabled = true;
   document.getElementById('hint').textContent = 'stopping after the current step…';
   await fetch('/api/train/stop', {method:'POST'});
@@ -1190,7 +1023,7 @@ def page_after(s: Session) -> str:
   bound to your data, config, code and environment.
   {"Verifying re-derives all four and reports which one moved." if rec else ""}</p>
   <p>{dash}
-  <button class="ghost" onclick="verify()" style="margin-left:8px">Verify the receipt</button></p>
+  <button class="ghost" data-fn="verify" style="margin-left:8px">Verify the receipt</button></p>
   <div id="ver"></div>
 </div>
 
@@ -1210,7 +1043,7 @@ def page_after(s: Session) -> str:
   field by field, which is the point of having them.</p>
 </div>
 <script>
-async function verify() {{
+window.verify = async function () {{
   const out = document.getElementById('ver');
   out.innerHTML = '<p class="note">re-deriving…</p>';
   const j = await (await fetch('/api/verify', {{method:'POST'}})).json();
@@ -1266,7 +1099,7 @@ receipts. A gate on its own does not count as a model; it has not trained anythi
         if m.target_steps:
             steps += f' <span class="note">/ {m.target_steps:,}</span>'
         rows.append(
-            f'<tr onclick="location.href=\'/models/{html.escape(m.receipt_id)}\'" class="click">'
+            f'<tr data-go="/models/{html.escape(m.receipt_id)}" class="click">'
             f'<td>{moon_svg(m.progress, False, "moon-xs")}</td>'
             f'<td><b>{html.escape(m.label)}</b><br>'
             f'<span class="note mono">{html.escape(m.receipt_id)}</span></td>'
@@ -1578,6 +1411,14 @@ class Handler(BaseHTTPRequestHandler):
                     s.dataset = info
                 return self.json_out(info)
 
+            if path == "/api/files":
+                return self.json_out(self.list_files(s, str(self.read_json().get("dir", ""))))
+
+            if path == "/api/files/copy":
+                body = self.read_json()
+                return self.json_out(self.copy_in(s, str(body.get("name", "")),
+                                                  str(body.get("text", ""))))
+
             if path == "/api/hf/splits":
                 name = str(self.read_json().get("dataset", "")).strip()
                 if not name:
@@ -1599,7 +1440,9 @@ class Handler(BaseHTTPRequestHandler):
                 res = hf_fetch(name, config, split, int(body.get("n") or 500), dest)
                 if res.get("ok"):
                     try:
-                        res["rel"] = str(Path(res["path"]).relative_to(s.work_dir))
+                        # forward slashes: the page puts this straight into the
+                        # path box, and a backslash there is a JS escape
+                        res["rel"] = str(Path(res["path"]).relative_to(s.work_dir)).replace(chr(92), "/")
                     except ValueError:
                         res["rel"] = res["path"]
                 return self.json_out(res)
@@ -1624,7 +1467,9 @@ class Handler(BaseHTTPRequestHandler):
                 res = apply_edits(src, body.get("edits") or {}, dest)
                 if res.get("ok"):
                     try:
-                        res["rel"] = str(Path(res["path"]).relative_to(s.work_dir))
+                        # forward slashes: the page puts this straight into the
+                        # path box, and a backslash there is a JS escape
+                        res["rel"] = str(Path(res["path"]).relative_to(s.work_dir)).replace(chr(92), "/")
                     except ValueError:
                         res["rel"] = res["path"]
                 return self.json_out(res)
@@ -1679,6 +1524,68 @@ class Handler(BaseHTTPRequestHandler):
         self.json_out({"ok": False, "error": "no such route"}, 404)
 
     # ---- actions
+    def list_files(self, s: Session, rel: str) -> dict[str, Any]:
+        """Browse the working directory, so a file already here can be picked
+        without copying it anywhere.
+
+        Stays inside the working directory. A browser cannot hand a program a
+        path, so this is the half of "choose a file" that costs nothing."""
+        root = s.work_dir.resolve()
+        target = (root / rel).resolve() if rel else root
+        try:
+            target.relative_to(root)
+        except ValueError:
+            return {"ok": False, "error": "outside the working directory"}
+        if not target.is_dir():
+            return {"ok": False, "error": f"{rel or '.'} is not a directory"}
+
+        dirs, files = [], []
+        try:
+            for p in sorted(target.iterdir(), key=lambda q: q.name.lower()):
+                if p.name.startswith(".") or p.name in ("__pycache__", "node_modules"):
+                    continue
+                r = str(p.relative_to(root)).replace("\\", "/")
+                if p.is_dir():
+                    dirs.append({"name": p.name, "rel": r})
+                elif p.suffix.lower() in (".jsonl", ".ndjson", ".json", ".csv", ".tsv"):
+                    size = p.stat().st_size
+                    unit = f"{size / 1e6:.1f} MB" if size >= 1e6 else f"{size / 1e3:.0f} KB"
+                    files.append({"name": p.name, "rel": r, "size": unit})
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+
+        parent = None
+        if target != root:
+            up = target.parent
+            parent = "" if up == root else str(up.relative_to(root)).replace("\\", "/")
+        return {"ok": True, "root_name": root.name, "rel": rel.replace("\\", "/"),
+                "parent": parent, "dirs": dirs, "files": files}
+
+    def copy_in(self, s: Session, name: str, text: str) -> dict[str, Any]:
+        """Take a dropped or chosen file into the working directory.
+
+        The word is "copy", not "upload". It goes from one place on this machine
+        to another place on this machine, and the destination is stated."""
+        safe = Path(name).name
+        if not safe or safe.startswith("."):
+            return {"ok": False, "error": "that file has no usable name"}
+        if Path(safe).suffix.lower() not in (".jsonl", ".ndjson", ".json", ".csv", ".tsv"):
+            return {"ok": False, "error": f"cannot read {Path(safe).suffix or 'that file type'}; "
+                                          "JSONL, NDJSON, CSV and TSV only"}
+        dest_dir = s.work_dir / "data"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / safe
+        n = 1
+        while dest.exists():                 # never overwrite something already here
+            dest = dest_dir / f"{Path(safe).stem}.{n}{Path(safe).suffix}"
+            n += 1
+        try:
+            dest.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "path": str(dest), "bytes": dest.stat().st_size,
+                "rel": str(dest.relative_to(s.work_dir)).replace("\\", "/")}
+
     def _resolve(self, s: Session, raw: str) -> Optional[Path]:
         """A path from the page, made absolute against the working directory."""
         raw = raw.strip()
