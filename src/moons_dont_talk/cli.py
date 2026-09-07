@@ -2,6 +2,7 @@
 
 Exit codes: 0 PASS or WARN, 1 FAIL, 2 usage or config error.
 `verify`: 0 VALID, 1 STALE, 2 INVALID or TAMPERED.
+`run`: 0 the run finished, 1 it did not.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from .config import DEFAULT_CONFIG_NAMES, INIT_TEMPLATE, ConfigError, find_confi
 from .findings import FAIL
 from .gate import run_gate, run_plan
 from .receipt import INVALID, STALE, TAMPERED, verify_receipt
-from .report import render_gate, render_verify
+from .report import render_gate, render_run, render_verify
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -62,6 +63,34 @@ def cmd_gate(args: argparse.Namespace) -> int:
     return EXIT_FAIL if result.verdict == FAIL else EXIT_OK
 
 
+def cmd_run(args: argparse.Namespace) -> int:
+    from .run import run_training
+
+    cfg = _load(args.config)
+    result = run_training(
+        cfg,
+        with_gate=not args.no_gate,
+        dashboard=not args.no_dashboard,
+    )
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, default=str))
+    else:
+        print(render_run(result))
+    return EXIT_FAIL if any(f.status == FAIL for f in result.findings) else EXIT_OK
+
+
+def cmd_dash(args: argparse.Namespace) -> int:
+    from .dashboard import dashboard_from_receipt
+
+    try:
+        out = dashboard_from_receipt(args.receipt, args.out)
+    except (OSError, ValueError) as exc:
+        print(f"mdt: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    print(f"wrote {out}")
+    return EXIT_OK
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     res = verify_receipt(args.receipt)
     if args.json:
@@ -101,6 +130,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-c", "--config")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_gate, no_canary=False, no_receipt=False)
+
+    p = sub.add_parser("run", help="gate, then run the whole thing: resume on crash, stop on budget, receipt at the end")
+    p.add_argument("-c", "--config", help="config path (default: mdt.yaml)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument("--no-gate", action="store_true", help="launch without the static checks")
+    p.add_argument("--no-dashboard", action="store_true", help="do not write the HTML dashboard")
+    p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("dash", help="rebuild the HTML dashboard from a receipt")
+    p.add_argument("receipt", help="path to a receipt JSON written by run or gate")
+    p.add_argument("-o", "--out", help="output path (default: beside the receipt)")
+    p.set_defaults(func=cmd_dash)
 
     p = sub.add_parser("verify", help="re-check a receipt against the current data, config, code, and environment")
     p.add_argument("receipt")

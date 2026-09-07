@@ -1,5 +1,34 @@
 # Changelog
 
+### v0.2.0 (2026-09-07)
+
+The gate learned to fly the plane. `mdt run` takes a job past preflight and
+runs it to the end, because the canary was always a training run with a cap
+on it and the cap was the only thing in the way.
+
+- `mdt run`: gate, launch, watch, resume, stop on budget, receipt. Progress
+  is read from telemetry, never from what the process printed.
+- `Recipe`: write `setup`, `batches`, `train_step`, `save`, `load` and mdt
+  owns the CLI, the step loop, checkpoint cadence, resume and logging. No
+  launcher script per project. `train.recipe: "module:attr"` in the config,
+  options under `params:`, reached as `ctx.get(...)`.
+- Crash recovery: a process killed mid-run relaunches from its last
+  checkpoint, up to `run.max_restarts`. Proved in `tests/test_run.py` by
+  killing a real process with `os._exit`.
+- Budget enforcement: hours and dollars are measured as the run spends them
+  and the run stops itself at `requirements.max_hours` / `max_cost_usd`.
+- Run checks: `run-gate`, `run-completed`, `run-restarts`, `run-loss-finite`,
+  `run-loss-trend`, `run-checkpoint-final`, `run-cost`.
+- `mdt dash <receipt>`: a standalone HTML dashboard with the loss curve as
+  inline SVG, the checks by phase, the attempt timeline and budget burn.
+  Written and refreshed during a run. No server, no CDN, no dependencies;
+  a test asserts the file contains no external references.
+- `run:` config block (`max_restarts`, `resume`, `keep_last`, `seed`,
+  `checkpoint_dir`, `dashboard_every_s`) and a free-form `params:` block.
+- `train.command` is no longer required when `train.recipe` is set.
+- Re-running a finished run reports that it is already at the target step
+  instead of silently doing nothing.
+
 ### v0.1.0 (2026-08-24)
 
 First cut. Renamed from the Moonwatch PRD (docs/PRD_v0_moonwatch_original.md).

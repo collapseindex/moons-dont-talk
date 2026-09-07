@@ -1,0 +1,68 @@
+"""Recipes the run tests drive. Kept out of test_run.py because the runner
+imports them by name in a fresh subprocess, which is the whole point."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from moons_dont_talk import Ctx, Recipe
+
+
+class Counter(Recipe):
+    """Loss falls predictably, so a test can assert on the curve."""
+
+    def setup(self, ctx: Ctx) -> None:
+        self.value = float(ctx.get("start", 1.0))
+        self.per_epoch = int(ctx.get("batches_per_epoch", 10))
+
+    def batches(self, ctx: Ctx):
+        for i in range(self.per_epoch):
+            yield i
+
+    def train_step(self, ctx: Ctx, batch) -> float:
+        self.value *= 0.97
+        return self.value
+
+    def save(self, ctx: Ctx, path: Path) -> None:
+        (path / "state.json").write_text(json.dumps({"value": self.value}), encoding="utf-8")
+
+    def load(self, ctx: Ctx, path: Path) -> None:
+        self.value = json.loads((path / "state.json").read_text(encoding="utf-8"))["value"]
+
+    def evaluate(self, ctx: Ctx) -> dict:
+        return {"value": round(self.value, 6)}
+
+
+class CrashOnce(Counter):
+    """Dies hard at a given step, once. A file on disk remembers that it has
+    already crashed, so the relaunch gets through: this is the preempted-GPU
+    case, not a recipe that is simply broken."""
+
+    def setup(self, ctx: Ctx) -> None:
+        super().setup(ctx)
+        self.crash_at = int(ctx.get("crash_at", 12))
+        self.marker = Path(ctx.get("marker", "crashed.marker"))
+
+    def train_step(self, ctx: Ctx, batch) -> float:
+        if ctx.step + 1 == self.crash_at and not self.marker.exists():
+            self.marker.write_text("crashed", encoding="utf-8")
+            os._exit(9)  # no traceback, no cleanup: a killed process, not an exception
+        return super().train_step(ctx, batch)
+
+
+class AlwaysCrashes(Counter):
+    """Never gets past its first step. The run should give up after the
+    configured number of restarts rather than looping forever."""
+
+    def train_step(self, ctx: Ctx, batch) -> float:
+        raise RuntimeError("this recipe is broken on purpose")
+
+
+class NoBatches(Counter):
+    """Yields nothing. Without a guard this would spin epochs forever and look
+    like a hang instead of a failure."""
+
+    def batches(self, ctx: Ctx):
+        return iter(())

@@ -8,12 +8,19 @@ from . import ENGINE_NAME, __version__
 from .findings import FAIL, NA, PASS, UNAVAILABLE, WARN, Finding, coverage, verdict
 from .receipt import INVALID, STALE, TAMPERED, VALID, VerifyResult
 
-PHASE_ORDER = ("plan", "canary", "checkpoint", "economics")
+PHASE_ORDER = ("plan", "canary", "checkpoint", "economics", "run")
 STATUS_LABEL = {PASS: "PASS", WARN: "WARN", FAIL: "FAIL", NA: "n/a ", UNAVAILABLE: "UNAV"}
 VERDICT_LINE = {
     PASS: "PASS: cleared to launch.",
     WARN: "WARN: cleared with warnings. Read them.",
     FAIL: "FAIL: do not launch. Moons don't talk. Receipts do.",
+}
+# `run` reports on something that already happened, so the gate's wording
+# ("cleared to launch") would be wrong by tense.
+RUN_VERDICT_LINE = {
+    PASS: "PASS: the run finished and the receipt says so.",
+    WARN: "WARN: the run finished with warnings. Read them.",
+    FAIL: "FAIL: the run did not finish. Moons don't talk. Receipts do.",
 }
 
 
@@ -52,6 +59,32 @@ def render_gate(findings: list[Finding], receipt: Optional[dict[str, Any]], rece
     if receipt:
         parts.append(f"receipt: {receipt['receipt_id']} -> {receipt_path}")
     parts.append(f"verdict: {VERDICT_LINE[v]}")
+    return "\n".join(parts)
+
+
+def render_run(result: Any) -> str:
+    """The run's own report. Same shape as the gate's, plus what the run cost."""
+    findings = list(result.gate_findings) + list(result.findings)
+    parts = [header(), render_findings(findings), render_coverage(findings)]
+    s = result.summary()
+    line = f"run: {s['steps_reached']:,} steps"
+    if s.get("target_steps"):
+        line += f" of {s['target_steps']:,}"
+    line += f" in {s['wall_s'] / 3600:.2f} h"
+    if s.get("cost_usd") is not None:
+        line += f", ${s['cost_usd']:,.2f}"
+    else:
+        line += ", cost NOT ESTIMATED"
+    if len(result.attempts) > 1:
+        line += f", {len(result.attempts) - 1} restart(s)"
+    parts.append(line)
+    if s.get("first_loss") is not None and s.get("last_loss") is not None:
+        parts.append(f"loss: {s['first_loss']:.4f} -> {s['last_loss']:.4f}")
+    if result.dashboard_path:
+        parts.append(f"dashboard: {result.dashboard_path}")
+    if result.receipt:
+        parts.append(f"receipt: {result.receipt['receipt_id']} -> {result.receipt_path}")
+    parts.append(f"verdict: {RUN_VERDICT_LINE[verdict(findings)]}")
     return "\n".join(parts)
 
 

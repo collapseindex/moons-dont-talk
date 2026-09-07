@@ -1,16 +1,22 @@
-# 🌑 moons-dont-talk
+# 🌙 moons-dont-talk
 
 **Moons don't talk. Receipts do.**
 
 <sub>v0.1.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
 
-A training run is a launch. Almost nobody runs the preflight.
+A training run is a launch. Almost nobody runs the preflight, and almost
+nobody keeps the flight recorder either.
+
+`mdt gate` checks the job before the accelerators get it. `mdt run` gates it
+and then flies it: driving the steps, writing checkpoints, picking the run
+back up from one when the process dies, stopping at the budget you declared,
+and leaving a receipt and a dashboard for what actually happened.
 
 ## What it found
 
 The gate was built in a day and tested the same day on a live Hugging Face
 `Trainer`, a rented T4, a rented A10G, and a 410m-parameter reproduction. Every
-one of those found something, and **six of the first nine ledger entries are
+one of those found something, and **seven of the first ten ledger entries are
 against this tool**:
 
 - an absurd learning rate did not produce NaN; it saturated the weights and the loss read exactly 0.0000, which the gate cleared ([D-001](FINDINGS.md#d-001), [O-001](FINDINGS.md#o-001))
@@ -19,19 +25,120 @@ against this tool**:
 - the collapse floor was finer than `Trainer` can report; it logs loss to four decimals ([D-005](FINDINGS.md#d-005))
 - a loss that exploded 250x while staying finite only earned the soft "did not improve" WARN ([D-006](FINDINGS.md#d-006))
 - pythia at lr 5e-4, full fine-tune: 160m saturates to 0.0 on an A10G, 410m diverges to 2,211 on CPU with held-out loss 12,076 ([O-002](FINDINGS.md#o-002))
+- the first receipt `mdt run` ever wrote failed its own `mdt verify` as TAMPERED: a field was added to the body after the digest was taken ([D-007](FINDINGS.md#d-007))
 
 Each is one entry in **[FINDINGS.md](FINDINGS.md)** with the record and the
 command that reproduces it.
 
 | series | count | what it records |
 |---|--:|---|
-| **D** | 6 | defects in moons-dont-talk itself |
+| **D** | 7 | defects in moons-dont-talk itself |
 | **O** | 2 | observations about real training runs |
 | **N** | 1 | negative results, recorded rather than dropped |
 
 Every D entry is the same shape: a check passing on something it had not
 verified. That is the failure class the whole tool exists to catch, and the
 ledger says it caught it in itself first.
+
+## Run it, don't just gate it
+
+Every training project grows its own launcher: an argument parser, a step
+loop, a checkpoint cadence, resume logic, a run directory, a logger. It is
+the same script every time and it is subtly different every time, which is
+why the bug is always in the part you did not port over.
+
+`mdt run` owns that part. You write the model:
+
+```python
+from moons_dont_talk import Recipe
+
+class Mine(Recipe):
+    def setup(self, ctx):
+        self.model = build_model()
+        self.opt = torch.optim.AdamW(self.model.parameters(), lr=ctx.get("lr", 2e-4))
+
+    def batches(self, ctx):
+        rows = load_rows(ctx.get("data"))
+        random.Random(ctx.seed + ctx.epoch).shuffle(rows)
+        for i in range(0, len(rows), ctx.group):
+            yield rows[i:i + ctx.group]
+
+    def train_step(self, ctx, batch):
+        loss = compute_loss(self.model, batch)
+        loss.backward(); self.opt.step(); self.opt.zero_grad()
+        return float(loss)
+
+    def save(self, ctx, path):  torch.save(self.model.state_dict(), path / "m.pt")
+    def load(self, ctx, path):  self.model.load_state_dict(torch.load(path / "m.pt"))
+```
+
+Point the config at it and never write a launcher again:
+
+```yaml
+train:
+  recipe: "train_mine:Mine"
+  max_steps: 400
+  checkpoint_every: 50
+run:
+  max_restarts: 3       # relaunch from the last checkpoint when a process dies
+  keep_last: 3
+params:
+  lr: 2.0e-4            # reaches the recipe as ctx.get("lr")
+```
+
+```bash
+mdt run                 # gate, then run, then receipt
+```
+
+```
+[run]
+  PASS  run-gate                     16 static checks passed before launch
+  PASS  run-completed                reached step 400 of 400
+  PASS  run-restarts                 ran without a restart
+  PASS  run-loss-finite              all 400 losses finite (first 0.6931, last 0.1530)
+  PASS  run-loss-trend               loss fell 0.6931 -> 0.1530
+  PASS  run-checkpoint-final         last checkpoint on disk is step 400
+  PASS  run-cost                     $0.00 over 0.00 h of $5.00
+run: 400 steps of 400 in 0.00 h, $0.00
+dashboard: runs/recipe/mdt/run/20260907_033306_dashboard.html
+receipt: mdt_d5ba0e
+verdict: PASS: the run finished and the receipt says so.
+```
+
+Three things happen there that a hand-written launcher usually skips:
+
+- **A crash resumes.** The process is killed at step 12 with no chance to
+  clean up, and the run picks up from the last checkpoint and finishes. That
+  is the preempted-GPU case and it is the reason checkpoints exist.
+  `tests/test_run.py` kills a real process to prove it.
+- **The budget is enforced, not projected.** Hours and dollars are measured
+  while the run spends them and the run stops itself at your limit. A
+  projection nobody checks is a wish.
+- **A failed run still gets a receipt.** Whatever happened is written down,
+  including the runs that did not finish.
+
+Any trainer that speaks the protocol works with `mdt run` too; the recipe is
+the shortcut, not the requirement. Keep using `train.command` and the
+Hugging Face adapter if you already have a trainer.
+
+## The dashboard
+
+```bash
+mdt run                       # writes and refreshes it as the run goes
+mdt dash <receipt.json>       # rebuild it later from a receipt
+```
+
+One HTML file with the run baked into it: the loss curve as inline SVG, every
+check by phase, the attempt timeline if it restarted, steps against target,
+wall time, and cost against budget. While a run is going it rewrites itself on
+a cadence and carries a refresh header, so an open browser tab is a live view.
+
+No server, no CDN, no build step, no dependencies. This tool promises that
+nothing leaves your machine, and a script tag pointing at a CDN would quietly
+break that promise, so the chart is drawn by hand and the data is inlined. The
+test asserts the file contains no `http://`, no `https://` and no `<script>`.
+It works offline, it works from `file://`, and it is one file you can keep or
+send to someone.
 
 ## What it is
 
@@ -43,6 +150,16 @@ ledger says it caught it in itself first.
   data,      real command,  write, exit,    projected      fingerprints of
   config,    N steps,       relaunch from   hours and $    data, config, code,
   machine    telemetry      it, resume      vs. limits     env; drift invalidates
+```
+
+`mdt run` continues the same line past launch:
+
+```
+   gate  ──▶  launch  ──▶  watch  ──▶  resume  ──▶  stop  ──▶  receipt
+    │           │            │           │           │          │
+  the 30     fresh        telemetry,   from the    at your    verdict,
+  checks     process,     not stdout   last        hours or   dashboard,
+  above      protocol                  checkpoint  dollars    fingerprints
 ```
 
 One invariant runs under all of it: **nothing is verified because the trainer
@@ -79,6 +196,7 @@ Python 3.10+. No network calls, ever. Nothing leaves the machine.
 python examples/make_data.py         # small synthetic dataset
 mdt gate -c examples/mdt.yaml        # gate the toy job, about 5 s
 mdt gate -c examples/mdt_hf.yaml     # gate a real Trainer job, about 40 s, CPU, no downloads
+mdt run  -c examples/mdt_recipe.yaml # gate and run 400 steps of a recipe, about 5 s, then open the dashboard
 mdt verify examples/runs/toy/mdt/<stamp>_receipt_mdt_xxxxxx.json
 ```
 
@@ -122,10 +240,12 @@ the verdict no longer applies. Re-run the gate.
 | `mdt plan` | static checks only: data, config, environment | 0 pass/warn, 1 fail |
 | `mdt gate` | plan + canary + checkpoint proof + economics + receipt | 0 pass/warn, 1 fail |
 | `mdt canary` | alias for `gate`; the canary is the gate | same |
+| `mdt run` | gate, then run the whole thing: resume on crash, stop on budget, dashboard, receipt | 0 finished, 1 did not |
+| `mdt dash <receipt>` | rebuild the HTML dashboard from a receipt | 0; 2 if the receipt is unreadable |
 | `mdt verify <receipt>` | re-check a receipt against current data, config, code, environment | 0 VALID, 1 STALE, 2 INVALID or TAMPERED |
 
 All take `-c/--config` and `--json`. `gate` also takes `--no-canary` and
-`--no-receipt`. Outputs land in `<output_dir>/mdt/` with timestamped names
+`--no-receipt`; `run` takes `--no-gate` and `--no-dashboard`. Outputs land in `<output_dir>/mdt/` with timestamped names
 (`YYYYMMDD_HHMMSS_receipt_mdt_xxxxxx.json`, `..._canary_a.jsonl`,
 `..._canary_b.jsonl`). If the output dir cannot be created they go to `.mdt/`
 beside the config, so the FAIL still has a receipt.
@@ -253,6 +373,15 @@ same hands that wrote the checks, so recall says nothing about failures nobody
 here imagined. The live tests are the counterweight: four of the six D entries
 came from running the gate on ground it was not written for.
 
+**From `mdt run` on, the step loop is mine.** The gate's whole claim is that
+it does not take the trainer's word for anything, and the loop is about a
+hundred lines in `adapters/recipe_entry.py` that now sit inside your run. It
+is covered by the same planted-defect corpus as the checks and it is driven
+in a subprocess so checkpoint restore is still proven in a fresh process, but
+a bug there is a bug in your training, and it goes in FINDINGS.md as a D
+entry like everything else. If you would rather mdt never touched your loop,
+`mdt gate` is unchanged and still the whole tool.
+
 **A canary is a canary.** Twenty steps say the recipe starts, checkpoints,
 restores, and does not explode. They do not say it converges, and a run that
 fails at step 40,000 passes every check here. Timing and cost projections are
@@ -271,7 +400,8 @@ paths, hashes, and config values; treat them like logs.
 
 - **[FINDINGS.md](FINDINGS.md)**: what it found, in real training runs and in itself; permanent ids, nothing deleted
 - **[CHANGELOG.md](CHANGELOG.md)**: every release
-- **[examples/](examples/)**: the toy job, the live `Trainer` job, the Modal GPU job
+- **[examples/](examples/)**: the toy job, the recipe job, the live `Trainer` job, the Modal GPU job
+- **[src/moons_dont_talk/recipe.py](src/moons_dont_talk/recipe.py)**: the four methods you write, in one docstring
 - **[src/moons_dont_talk/protocol.py](src/moons_dont_talk/protocol.py)**: the whole trainer contract in one docstring
 
 ## Lineage

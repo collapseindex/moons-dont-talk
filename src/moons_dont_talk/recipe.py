@@ -1,0 +1,158 @@
+"""The recipe: the smallest thing you have to write to train something.
+
+A training script is mostly not training. It is argument parsing, a step
+loop, checkpoint cadence, resume logic, a run directory, and a logger,
+rewritten from scratch for every project and subtly different each time.
+`mdt run` owns all of that. You write four methods.
+
+    from moons_dont_talk import Recipe
+
+    class Mine(Recipe):
+        def setup(self, ctx):
+            self.model = build_model()
+            self.opt = torch.optim.AdamW(self.model.parameters(), lr=ctx.get("lr", 2e-4))
+
+        def batches(self, ctx):
+            rows = load_rows(ctx.get("data"))
+            random.Random(ctx.seed + ctx.epoch).shuffle(rows)
+            for i in range(0, len(rows), ctx.group):
+                yield rows[i:i + ctx.group]
+
+        def train_step(self, ctx, batch):
+            loss = compute_loss(self.model, batch)
+            loss.backward()
+            self.opt.step()
+            self.opt.zero_grad()
+            return float(loss)
+
+        def save(self, ctx, path):
+            torch.save(self.model.state_dict(), path / "model.pt")
+
+        def load(self, ctx, path):
+            self.model.load_state_dict(torch.load(path / "model.pt"))
+
+Then point `mdt.yaml` at it and never write a launcher again:
+
+    train:
+      recipe: train_mine:Mine
+      max_steps: 400
+      checkpoint_every: 50
+
+`mdt run` gates the job, launches the recipe in a fresh process, drives
+the step count, writes checkpoints on cadence, resumes from the last one
+if the process dies, records telemetry, stops on your budget, and writes
+a receipt.
+
+What mdt does NOT do: build your model, choose your optimizer, or touch
+your data. Those are yours, because they are the part that is actually
+different every time.
+
+One consequence worth stating plainly: from `mdt run` on, the step loop
+is mdt's code, so a bug here is a bug in your training run. The loop is
+about a hundred lines in `adapters/recipe_entry.py`, it is covered by the
+same planted-defect corpus as the checks, and anything it gets wrong goes
+in FINDINGS.md as a D entry like everything else.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+
+@dataclass
+class Ctx:
+    """What the runner tells the recipe. Read-only from the recipe's side,
+    except that `params` is yours to read whatever you put in the config."""
+
+    step: int = 0
+    epoch: int = 0
+    max_steps: Optional[int] = None
+    group: int = 1
+    seed: int = 0
+    out_dir: Path = field(default_factory=Path)
+    checkpoint_dir: Optional[Path] = None
+    resumed_from_step: Optional[int] = None
+    params: dict[str, Any] = field(default_factory=dict)
+    _log: Any = None
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """A value from the `params:` block of mdt.yaml. This is how a recipe
+        takes options without owning an argument parser."""
+        return self.params.get(key, default)
+
+    def log(self, message: str) -> None:
+        """Print a line that the runner will show and the dashboard will keep."""
+        if self._log is not None:
+            self._log(message)
+        else:
+            print(message, flush=True)
+
+
+class Recipe:
+    """Subclass this. `train_step` is the only method with no sane default."""
+
+    def setup(self, ctx: Ctx) -> None:
+        """Build the model, the optimizer, whatever the run needs. Called once
+        per process, before any checkpoint is restored."""
+
+    def batches(self, ctx: Ctx) -> Iterable[Any]:
+        """Yield one batch per step, for one epoch. Called again for each new
+        epoch with `ctx.epoch` advanced, so shuffle on `ctx.seed + ctx.epoch`.
+        Yield whatever `train_step` wants; mdt never looks inside a batch."""
+        raise NotImplementedError("a recipe must implement batches()")
+
+    def train_step(self, ctx: Ctx, batch: Any) -> Any:
+        """Do the forward, backward and optimizer step for one batch.
+
+        Return the loss as a float, or a dict to report more:
+            {"loss": 0.31, "mem_peak_mb": 21800, "lr": 2e-4}
+        Anything else in the dict is carried into the telemetry and the
+        dashboard untouched."""
+        raise NotImplementedError("a recipe must implement train_step()")
+
+    def save(self, ctx: Ctx, path: Path) -> None:
+        """Write a checkpoint into `path`, a directory mdt has created. Write
+        everything needed to continue: weights and optimizer state. mdt proves
+        the checkpoint by restoring it in a fresh process, so a save that
+        forgets the optimizer will be caught rather than discovered at hour six."""
+        raise NotImplementedError("a recipe must implement save() to be checkpointable")
+
+    def load(self, ctx: Ctx, path: Path) -> None:
+        """Restore what `save` wrote. Called after `setup`, before training."""
+        raise NotImplementedError("a recipe must implement load() to be resumable")
+
+    def evaluate(self, ctx: Ctx) -> Optional[dict[str, Any]]:
+        """Optional. Called on the eval cadence and at the end. Return a flat
+        dict of numbers; they are logged and drawn on the dashboard."""
+        return None
+
+    def teardown(self, ctx: Ctx) -> None:
+        """Optional. Called once when the process is finishing, including after
+        a failure, so you can close files or free a device."""
+
+
+def load_recipe(spec: str) -> Recipe:
+    """Import `module:attr` and return an instance. The attr may be a Recipe
+    subclass or a zero-argument factory that returns one."""
+    import importlib
+
+    if ":" not in spec:
+        raise ValueError(f"recipe must be 'module:attr', got {spec!r}")
+    mod_name, attr = spec.split(":", 1)
+    module = importlib.import_module(mod_name)
+    try:
+        obj = getattr(module, attr)
+    except AttributeError as exc:
+        raise ValueError(f"{mod_name} has no attribute {attr!r}") from exc
+    if isinstance(obj, Recipe):
+        return obj
+    if isinstance(obj, type) and issubclass(obj, Recipe):
+        return obj()
+    if callable(obj):
+        made = obj()
+        if isinstance(made, Recipe):
+            return made
+        raise ValueError(f"{spec} returned {type(made).__name__}, not a Recipe")
+    raise ValueError(f"{spec} is not a Recipe, a Recipe subclass, or a factory")

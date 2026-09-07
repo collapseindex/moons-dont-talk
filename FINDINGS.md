@@ -13,7 +13,7 @@ would be the first dishonest thing in this file:
 | **N** | a negative result: something that held everywhere it was tried, recorded so the absence of a finding is itself on record |
 
 Ids are permanent. A withdrawn entry keeps its id and gains a `WITHDRAWN`
-status with the evidence that killed it. Six of the first nine entries are
+status with the evidence that killed it. Seven of the first ten entries are
 against this tool, which is the number to read first.
 
 **Reproducing anything here** needs no API key and no spend unless the entry
@@ -149,6 +149,29 @@ Added `canary-loss-divergence`: FAIL when loss rises past
 `requirements.max_loss_blowup_factor` (default 10x) its opening level. A
 `diverge` fault in the toy trainer plants it; corpus case
 `loss_divergence_finite`.
+
+### D-007
+**A receipt written by `mdt run` verified as TAMPERED**
+`receipt.build_receipt` / `run` · 2026-09-07 · fixed
+
+The first `mdt run` receipt failed its own `mdt verify` with
+`receipt body does not match its hash`. Nobody had edited it. `build_receipt`
+hashes the body and stores the digest as the last step, and the run path then
+set `receipt["kind"] = "run"` on the returned dict, after the hash was taken.
+Every run receipt was born invalid.
+
+The tamper check was right and the tool was wrong, which is the good version
+of this failure: the receipt is supposed to be worthless the moment its body
+and its digest disagree, and it was. It is also the same shape as every other
+D entry here, a step that trusted something it had not verified, this time
+trusting that a dict was finished.
+
+`kind` is now a parameter of `build_receipt` and part of the body before the
+digest is computed. `tests/test_run.py::test_run_completes_and_writes_a_receipt`
+asserts the kind, and `test_receipt.py` covers the round trip.
+
+Found by running `mdt verify` on the first receipt the new command produced,
+which was luck: nothing in the suite verified a run receipt yet. It does now.
 
 ## Observations about training runs
 

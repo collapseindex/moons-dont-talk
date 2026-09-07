@@ -35,6 +35,11 @@ DEFAULT_CANARY_CHECKPOINT_EVERY = 10
 DEFAULT_CANARY_RESUME_STEPS = 5
 DEFAULT_CANARY_TIMEOUT_S = 600
 DEFAULT_CANARY_WARMUP_STEPS = 2
+# A supervised run relaunches from the last checkpoint this many times before
+# it gives up, which is the preempted-GPU case rather than a broken recipe.
+DEFAULT_MAX_RESTARTS = 3
+DEFAULT_DASHBOARD_EVERY_S = 10.0
+DEFAULT_SEED = 0
 # Approximate tokens per whitespace word when no tokenizer is available.
 DEFAULT_TOKENS_PER_WORD = 1.3
 
@@ -44,6 +49,7 @@ UNPINNED_REVISIONS = {"", "main", "master", "latest", "head"}
 @dataclass
 class TrainSpec:
     command: Any = None  # str or list[str]
+    recipe: Optional[str] = None  # "module:attr" of a Recipe; mdt then owns the loop
     max_steps: Optional[int] = None
     per_device_batch_size: Optional[int] = None
     grad_accum: int = 1
@@ -100,6 +106,18 @@ class Requirements:
 
 
 @dataclass
+class RunSpec:
+    """Settings for `mdt run`, the supervised full-length run."""
+
+    max_restarts: int = DEFAULT_MAX_RESTARTS
+    resume: bool = True
+    keep_last: int = 0  # 0 keeps every checkpoint
+    seed: int = DEFAULT_SEED
+    checkpoint_dir: Optional[str] = None  # default: <output_dir>/mdt/run/ckpt
+    dashboard_every_s: float = DEFAULT_DASHBOARD_EVERY_S
+
+
+@dataclass
 class EconomicsSpec:
     gpu_hourly_usd: Optional[float] = None
 
@@ -110,8 +128,10 @@ class JobConfig:
     data: DataSpec = field(default_factory=DataSpec)
     model: ModelSpec = field(default_factory=ModelSpec)
     canary: CanarySpec = field(default_factory=CanarySpec)
+    run: RunSpec = field(default_factory=RunSpec)
     requirements: Requirements = field(default_factory=Requirements)
     economics: EconomicsSpec = field(default_factory=EconomicsSpec)
+    params: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
     path: Optional[Path] = None
 
@@ -173,6 +193,17 @@ def _build(cls, section: Any, name: str):
     return cls(**coerced)
 
 
+def _params(section: Any) -> dict[str, Any]:
+    """`params:` is the recipe's own options and is deliberately not validated:
+    mdt does not know what your recipe needs. It is fingerprinted with the rest
+    of the config, so changing one invalidates the receipt."""
+    if section is None:
+        return {}
+    if not isinstance(section, dict):
+        raise ConfigError("section 'params' must be a mapping")
+    return copy.deepcopy(section)
+
+
 def load_config(path: str | Path) -> JobConfig:
     p = Path(path)
     if not p.exists():
@@ -196,13 +227,17 @@ def load_config(path: str | Path) -> JobConfig:
         data=_build(DataSpec, raw.get("data"), "data"),
         model=_build(ModelSpec, raw.get("model"), "model"),
         canary=_build(CanarySpec, raw.get("canary"), "canary"),
+        run=_build(RunSpec, raw.get("run"), "run"),
         requirements=_build(Requirements, raw.get("requirements"), "requirements"),
         economics=_build(EconomicsSpec, raw.get("economics"), "economics"),
+        params=_params(raw.get("params")),
         raw=copy.deepcopy(raw),
         path=p.resolve(),
     )
-    if cfg.train.command is None:
-        raise ConfigError("train.command is required")
+    if cfg.train.command is None and not cfg.train.recipe:
+        raise ConfigError("train needs either a command or a recipe")
+    if cfg.train.recipe and ":" not in str(cfg.train.recipe):
+        raise ConfigError(f"train.recipe must be 'module:attr', got {cfg.train.recipe!r}")
     return cfg
 
 
@@ -222,8 +257,14 @@ INIT_TEMPLATE = """# moons-dont-talk job config (version 1)
 version: 1
 
 train:
-  # How to start training. `{python}` expands to the interpreter running mdt.
-  # The trainer must honor the MDT_* environment variables (see README, Protocol).
+  # Two ways to say what to train. Pick one.
+  #
+  # 1. A recipe: you write setup/batches/train_step/save/load and mdt owns the
+  #    CLI, the step loop, checkpoints, resume and logging. No launcher script.
+  # recipe: "train_mine:Mine"
+  #
+  # 2. A command: any trainer that honors the MDT_* environment variables
+  #    (see README, Protocol). `{python}` expands to the interpreter running mdt.
   command: "{python} train.py"
   max_steps: 5000
   per_device_batch_size: 8
@@ -251,6 +292,16 @@ canary:
   checkpoint_every: 10
   resume_steps: 5
   timeout_s: 600
+
+run:                      # `mdt run`, the supervised full-length run
+  max_restarts: 3         # relaunch from the last checkpoint after a crash
+  resume: true            # pick up an existing checkpoint instead of starting over
+  keep_last: 0            # 0 keeps every checkpoint; 3 keeps the last three
+  seed: 0
+  dashboard_every_s: 10
+
+params:                   # handed to your recipe as ctx.get("...")
+  # lr: 2.0e-4
 
 requirements:
   max_train_val_overlap_pct: 0.0

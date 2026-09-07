@@ -1,0 +1,484 @@
+"""The supervised run: gate, launch, watch, resume, receipt.
+
+The canary was always a training run with a cap on it. This removes the
+cap and keeps everything else: the trainer is a fresh subprocess driven
+by the protocol, progress is read from telemetry rather than from what
+the process printed, checkpoints are written on a cadence, and the run
+ends with a receipt bound to the same fingerprints as the gate.
+
+Three things happen here that a hand-written launcher usually does not:
+
+- **A crash resumes.** If the process dies non-zero and a checkpoint
+  exists, the run relaunches from it, up to `run.max_restarts`. This is
+  the preempted-GPU case, and it is why checkpoints exist.
+- **The budget is enforced, not projected.** Hours and dollars are
+  measured while the run burns them, and the run is stopped at the limit
+  declared in `requirements`. A projection you never check is a wish.
+- **The verdict is written down.** Whatever happened, the run produces a
+  receipt saying so, including the runs that failed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from .canary import build_command, training_script
+from .config import JobConfig
+from .dashboard import write_dashboard
+from .findings import FAIL, PASS, UNAVAILABLE, WARN, Finding, coverage, verdict
+from .gate import resolve_work_dir, run_plan
+from .protocol import (
+    ENV_CHECKPOINT_DIR,
+    ENV_CHECKPOINT_EVERY,
+    ENV_MAX_STEPS,
+    ENV_RESUME_FROM,
+    ENV_TELEMETRY,
+    EVENT_END,
+    EVENT_STEP,
+    parse_loss,
+    read_events,
+)
+from .receipt import build_receipt, stamp_now, write_receipt
+
+PHASE_RUN = "run"
+CHECKPOINT_PREFIX = "step-"
+POLL_S = 0.5
+STDERR_TAIL_CHARS = 4000
+
+
+def latest_checkpoint_dir(ckpt_dir: Path) -> Optional[tuple[int, Path]]:
+    """The highest-numbered checkpoint on disk, not the one a log claims."""
+    if not ckpt_dir.exists():
+        return None
+    best: Optional[tuple[int, Path]] = None
+    for p in ckpt_dir.iterdir():
+        if not p.is_dir() or not p.name.startswith(CHECKPOINT_PREFIX):
+            continue
+        try:
+            step = int(p.name[len(CHECKPOINT_PREFIX):])
+        except ValueError:
+            continue
+        if any(p.iterdir()) and (best is None or step > best[0]):
+            best = (step, p)
+    return best
+
+
+@dataclass
+class Attempt:
+    index: int
+    resumed_from_step: Optional[int]
+    exit_code: Optional[int]
+    steps_done: int
+    wall_s: float
+    stderr_tail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "attempt": self.index,
+            "resumed_from_step": self.resumed_from_step,
+            "exit_code": self.exit_code,
+            "steps_reached": self.steps_done,
+            "wall_s": round(self.wall_s, 2),
+        }
+
+
+@dataclass
+class RunResult:
+    findings: list[Finding] = field(default_factory=list)
+    attempts: list[Attempt] = field(default_factory=list)
+    steps_done: int = 0
+    target_steps: Optional[int] = None
+    losses: list[tuple[int, float]] = field(default_factory=list)
+    wall_s: float = 0.0
+    cost_usd: Optional[float] = None
+    stopped_reason: Optional[str] = None
+    telemetry_path: Optional[str] = None
+    dashboard_path: Optional[str] = None
+    receipt: Optional[dict[str, Any]] = None
+    receipt_path: Optional[Path] = None
+    gate_findings: list[Finding] = field(default_factory=list)
+
+    def summary(self) -> dict[str, Any]:
+        first = self.losses[0][1] if self.losses else None
+        last = self.losses[-1][1] if self.losses else None
+        return {
+            "steps_reached": self.steps_done,
+            "target_steps": self.target_steps,
+            "attempts": [a.to_dict() for a in self.attempts],
+            "wall_s": round(self.wall_s, 2),
+            "cost_usd": self.cost_usd,
+            "first_loss": first,
+            "last_loss": last,
+            "stopped_reason": self.stopped_reason,
+            "telemetry": self.telemetry_path,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "checks": [f.to_dict() for f in self.findings],
+            "run": self.summary(),
+            "receipt": self.receipt,
+            "receipt_path": str(self.receipt_path) if self.receipt_path else None,
+            "dashboard": self.dashboard_path,
+        }
+
+
+def _recipe_env(cfg: JobConfig, work: Path, ckpt_dir: Path, tele: Path, resume: Optional[Path]) -> dict[str, str]:
+    from .adapters.recipe_entry import (
+        ENV_EVAL_EVERY,
+        ENV_GROUP,
+        ENV_OUT_DIR,
+        ENV_PARAMS,
+        ENV_RECIPE,
+        ENV_RECIPE_PATH,
+        ENV_SEED,
+    )
+
+    env = dict(os.environ)
+    env[ENV_TELEMETRY] = str(tele)
+    env[ENV_CHECKPOINT_DIR] = str(ckpt_dir)
+    env[ENV_CHECKPOINT_EVERY] = str(cfg.train.checkpoint_every or 0)
+    env[ENV_MAX_STEPS] = str(cfg.train.max_steps) if cfg.train.max_steps else ""
+    env[ENV_RESUME_FROM] = str(resume) if resume else ""
+    env[ENV_OUT_DIR] = str(cfg.output_dir)
+    env[ENV_EVAL_EVERY] = str(cfg.train.eval_every or 0)
+    env["MDT_KEEP_LAST"] = str(cfg.run.keep_last)
+    if cfg.train.recipe:
+        env[ENV_RECIPE] = cfg.train.recipe
+        env[ENV_RECIPE_PATH] = str(cfg.base_dir)
+        env[ENV_PARAMS] = json.dumps(cfg.params, default=str)
+        env[ENV_GROUP] = str(cfg.train.per_device_batch_size or cfg.train.grad_accum or 1)
+        env[ENV_SEED] = str(cfg.run.seed)
+    return env
+
+
+def _command(cfg: JobConfig) -> list[str]:
+    """A recipe runs through the entry module; a bare command runs as given."""
+    if cfg.train.recipe:
+        return [sys.executable, "-m", "moons_dont_talk.adapters.recipe_entry"]
+    return build_command(cfg)
+
+
+def _tail_events(path: Path, offset: int) -> tuple[list[dict[str, Any]], int]:
+    """Read whatever is new in the telemetry file since `offset`. Partial last
+    lines are left for the next poll rather than parsed as malformed."""
+    if not path.exists():
+        return [], offset
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        fh.seek(offset)
+        chunk = fh.read()
+        new_offset = fh.tell()
+    if not chunk:
+        return [], offset
+    if not chunk.endswith("\n"):
+        cut = chunk.rfind("\n")
+        if cut == -1:
+            return [], offset
+        new_offset = offset + len(chunk[: cut + 1].encode("utf-8"))
+        chunk = chunk[: cut + 1]
+    events = []
+    for line in chunk.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            events.append(obj)
+    return events, new_offset
+
+
+def _fmt_eta(seconds: Optional[float]) -> str:
+    if seconds is None or seconds < 0:
+        return "?"
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    return f"{h}h{m:02d}m" if h else f"{m}m{s:02d}s"
+
+
+def run_training(
+    cfg: JobConfig,
+    with_gate: bool = True,
+    on_line: Optional[Callable[[str], None]] = None,
+    dashboard: bool = True,
+) -> RunResult:
+    say = on_line or (lambda line: print(line, flush=True))
+    stamp = stamp_now()
+    work_root, _fallback = resolve_work_dir(cfg)
+    work = work_root / "run"
+    work.mkdir(parents=True, exist_ok=True)
+    ckpt_dir = Path(cfg.run.checkpoint_dir) if cfg.run.checkpoint_dir else work / "ckpt"
+    if not ckpt_dir.is_absolute():
+        ckpt_dir = cfg.base_dir / ckpt_dir
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+
+    result = RunResult(target_steps=cfg.train.max_steps)
+    tele = work / f"{stamp}_run.jsonl"
+    result.telemetry_path = str(tele)
+    log_path = work / f"{stamp}_run.log"
+    dash_path = work / f"{stamp}_dashboard.html"
+
+    if with_gate:
+        gate_findings = run_plan(cfg)
+        result.gate_findings = gate_findings
+        blocking = [f for f in gate_findings if f.status == FAIL]
+        for f in gate_findings:
+            if f.status in (FAIL, WARN):
+                say(f"  {f.status}  {f.check_id:<28} {f.detail}")
+        if blocking:
+            result.findings.append(
+                Finding("run-gate", FAIL, f"{len(blocking)} blocking finding(s) before launch; nothing was run", PHASE_RUN)
+            )
+            say("gate failed. Nothing launched. Fix the findings or run with --no-gate.")
+            _finish(cfg, result, stamp, work_root, tele, dash_path, dashboard)
+            return result
+        result.findings.append(Finding("run-gate", PASS, f"{len(gate_findings)} static checks passed before launch", PHASE_RUN))
+
+    # Resume automatically from whatever is on disk, so a re-invocation after a
+    # laptop sleeping continues instead of restarting.
+    resume: Optional[Path] = None
+    if cfg.run.resume:
+        found = latest_checkpoint_dir(ckpt_dir)
+        if found:
+            resume = found[1]
+            result.steps_done = found[0]
+            say(f"resuming from {found[1].name}")
+            if cfg.train.max_steps and found[0] >= cfg.train.max_steps:
+                # Re-running a finished run is a no-op, which is correct, but a
+                # silent no-op looks identical to a run that did nothing wrong.
+                result.findings.append(Finding(
+                    "run-completed", PASS,
+                    f"already at step {found[0]} of {cfg.train.max_steps}; nothing to do. "
+                    f"Delete {ckpt_dir} or raise train.max_steps to train further.",
+                    PHASE_RUN,
+                ))
+                say(f"already at step {found[0]} of {cfg.train.max_steps}. Nothing to do.")
+                _finish(cfg, result, stamp, work_root, tele, dash_path, dashboard)
+                return result
+
+    rate = cfg.economics.gpu_hourly_usd
+    devices = max(1, cfg.train.num_devices or 1)
+    max_hours = cfg.requirements.max_hours
+    max_cost = cfg.requirements.max_cost_usd
+    t_run = time.perf_counter()
+    offset = 0
+    attempt_index = 0
+    last_dash = 0.0
+
+    while True:
+        attempt_index += 1
+        env = _recipe_env(cfg, work, ckpt_dir, tele, resume)
+        cmd = _command(cfg)
+        t0 = time.perf_counter()
+        start_steps = result.steps_done
+        say(f"[run] attempt {attempt_index}: {' '.join(cmd[:3])}{' ...' if len(cmd) > 3 else ''}")
+        try:
+            log_fh = log_path.open("a", encoding="utf-8")
+        except OSError:
+            log_fh = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(cfg.base_dir),
+                env=env,
+                stdout=log_fh or subprocess.DEVNULL,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+        except OSError as exc:
+            if log_fh:
+                log_fh.close()
+            result.attempts.append(Attempt(attempt_index, None, -1, result.steps_done, 0.0, str(exc)))
+            result.findings.append(Finding("run-launch", FAIL, f"could not launch {cmd[0]!r}: {exc}", PHASE_RUN))
+            break
+
+        stopped = None
+        while True:
+            events, offset = _tail_events(tele, offset)
+            for ev in events:
+                kind = ev.get("event")
+                if kind == EVENT_STEP:
+                    step = ev.get("step")
+                    loss = parse_loss(ev.get("loss"))
+                    if isinstance(step, int):
+                        result.steps_done = max(result.steps_done, step)
+                    if loss is not None and loss == loss and isinstance(step, int):
+                        result.losses.append((step, loss))
+                elif kind == EVENT_END and ev.get("status") == "error":
+                    say(f"  trainer reported an error: {ev.get('message')}")
+
+            elapsed_h = (time.perf_counter() - t_run) / 3600.0
+            cost = elapsed_h * rate * devices if rate is not None else None
+            result.cost_usd = round(cost, 4) if cost is not None else None
+            if max_hours is not None and elapsed_h > max_hours:
+                stopped = f"hour limit reached: {elapsed_h:.2f} h of {max_hours} h"
+            elif max_cost is not None and cost is not None and cost > max_cost:
+                stopped = f"cost limit reached: ${cost:,.2f} of ${max_cost:,.2f}"
+
+            if stopped:
+                say(f"[run] stopping: {stopped}")
+                proc.terminate()
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                break
+            if proc.poll() is not None:
+                break
+
+            if result.steps_done > start_steps:
+                done = result.steps_done
+                rate_s = (time.perf_counter() - t0) / max(1, done - start_steps)
+                eta = (cfg.train.max_steps - done) * rate_s if cfg.train.max_steps else None
+                loss_s = f"{result.losses[-1][1]:.4f}" if result.losses else "?"
+                target = f"/{cfg.train.max_steps}" if cfg.train.max_steps else ""
+                cost_s = f"  ${result.cost_usd:,.2f}" if result.cost_usd is not None else ""
+                say(f"\r  step {done}{target}  loss {loss_s}  eta {_fmt_eta(eta)}{cost_s}   ")
+
+            if dashboard and time.perf_counter() - last_dash > cfg.run.dashboard_every_s:
+                write_dashboard(dash_path, cfg, result, live=True)
+                last_dash = time.perf_counter()
+
+            time.sleep(POLL_S)
+
+        events, offset = _tail_events(tele, offset)
+        for ev in events:
+            if ev.get("event") == EVENT_STEP and isinstance(ev.get("step"), int):
+                result.steps_done = max(result.steps_done, ev["step"])
+                loss = parse_loss(ev.get("loss"))
+                if loss is not None and loss == loss:
+                    result.losses.append((ev["step"], loss))
+        if log_fh:
+            log_fh.close()
+
+        exit_code = proc.returncode
+        tail = ""
+        if log_path.exists():
+            tail = log_path.read_text(encoding="utf-8", errors="replace")[-STDERR_TAIL_CHARS:]
+        result.attempts.append(
+            Attempt(attempt_index, result.steps_done if resume else None, exit_code, result.steps_done, time.perf_counter() - t0, tail)
+        )
+
+        if stopped:
+            result.stopped_reason = stopped
+            break
+        if exit_code == 0:
+            break
+        found = latest_checkpoint_dir(ckpt_dir)
+        if attempt_index > cfg.run.max_restarts or not found:
+            break
+        resume = found[1]
+        result.steps_done = found[0]
+        say(f"[run] attempt {attempt_index} exited {exit_code}; resuming from {found[1].name}")
+
+    result.wall_s = time.perf_counter() - t_run
+    result.findings.extend(_judge(cfg, result))
+    _finish(cfg, result, stamp, work_root, tele, dash_path, dashboard)
+    return result
+
+
+def _judge(cfg: JobConfig, result: RunResult) -> list[Finding]:
+    """The run's own checks. Same rule as everywhere else in this tool: a thing
+    that could not be evaluated says so rather than passing quietly."""
+    out: list[Finding] = []
+    last = result.attempts[-1] if result.attempts else None
+
+    if last is None:
+        out.append(Finding("run-completed", FAIL, "no attempt was launched", PHASE_RUN))
+        return out
+
+    target = cfg.train.max_steps
+    if result.stopped_reason:
+        out.append(Finding("run-completed", WARN, f"stopped early: {result.stopped_reason}", PHASE_RUN,
+                           {"steps": result.steps_done, "target": target}))
+    elif last.exit_code == 0 and (target is None or result.steps_done >= target):
+        out.append(Finding("run-completed", PASS,
+                           f"reached step {result.steps_done}" + (f" of {target}" if target else ""), PHASE_RUN))
+    else:
+        out.append(Finding("run-completed", FAIL,
+                           f"ended at step {result.steps_done}" + (f" of {target}" if target else "") +
+                           f" with exit code {last.exit_code}", PHASE_RUN,
+                           {"stderr_tail": last.stderr_tail[-1200:]}))
+
+    restarts = len(result.attempts) - 1
+    if restarts == 0:
+        out.append(Finding("run-restarts", PASS, "ran without a restart", PHASE_RUN))
+    elif restarts <= cfg.run.max_restarts:
+        out.append(Finding("run-restarts", WARN, f"{restarts} restart(s) from a checkpoint; the run continued", PHASE_RUN,
+                           {"attempts": [a.to_dict() for a in result.attempts]}))
+    else:
+        out.append(Finding("run-restarts", FAIL, f"{restarts} restart(s), past the limit of {cfg.run.max_restarts}", PHASE_RUN))
+
+    if not result.losses:
+        out.append(Finding("run-loss-finite", UNAVAILABLE, "the trainer reported no loss", PHASE_RUN))
+        out.append(Finding("run-loss-trend", UNAVAILABLE, "the trainer reported no loss", PHASE_RUN))
+    else:
+        first, last_loss = result.losses[0][1], result.losses[-1][1]
+        bad = [s for s, v in result.losses if v != v or v in (float("inf"), float("-inf"))]
+        if bad:
+            out.append(Finding("run-loss-finite", FAIL, f"non-finite loss first at step {bad[0]}", PHASE_RUN))
+        else:
+            out.append(Finding("run-loss-finite", PASS, f"all {len(result.losses)} losses finite "
+                                                        f"(first {first:.4f}, last {last_loss:.4f})", PHASE_RUN))
+        if last_loss < first:
+            out.append(Finding("run-loss-trend", PASS, f"loss fell {first:.4f} -> {last_loss:.4f}", PHASE_RUN))
+        else:
+            out.append(Finding("run-loss-trend", WARN, f"loss did not fall: {first:.4f} -> {last_loss:.4f}. "
+                                                       "Falling loss is not success, and neither is this number by itself.",
+                               PHASE_RUN))
+
+    ckpts = [a for a in result.attempts]
+    if cfg.train.checkpoint_every:
+        found = latest_checkpoint_dir(Path(result.telemetry_path).parent / "ckpt") if result.telemetry_path else None
+        if found:
+            out.append(Finding("run-checkpoint-final", PASS, f"last checkpoint on disk is step {found[0]}", PHASE_RUN))
+        else:
+            out.append(Finding("run-checkpoint-final", FAIL, "checkpointing was configured but nothing is on disk", PHASE_RUN))
+    else:
+        out.append(Finding("run-checkpoint-final", WARN, "no checkpoint cadence configured; a crash loses the run", PHASE_RUN))
+
+    if result.cost_usd is None:
+        out.append(Finding("run-cost", UNAVAILABLE, "NOT ESTIMATED: no economics.gpu_hourly_usd given", PHASE_RUN,
+                           {"wall_hours": round(result.wall_s / 3600, 3)}))
+    else:
+        limit = cfg.requirements.max_cost_usd
+        detail = f"${result.cost_usd:,.2f} over {result.wall_s / 3600:.2f} h"
+        if limit is not None and result.cost_usd > limit:
+            out.append(Finding("run-cost", FAIL, detail + f", past the ${limit:,.2f} limit", PHASE_RUN))
+        else:
+            out.append(Finding("run-cost", PASS, detail + (f" of ${limit:,.2f}" if limit else ""), PHASE_RUN))
+    return out
+
+
+def _finish(cfg: JobConfig, result: RunResult, stamp: str, work_root: Path, tele: Path, dash: Path, dashboard: bool) -> None:
+    all_findings = result.gate_findings + result.findings
+    economics = {
+        "wall_hours": round(result.wall_s / 3600, 4),
+        "gpu_hourly_usd": cfg.economics.gpu_hourly_usd,
+        "num_devices": cfg.train.num_devices,
+        "actual_cost_usd": result.cost_usd,
+        "max_hours": cfg.requirements.max_hours,
+        "max_cost_usd": cfg.requirements.max_cost_usd,
+    }
+    receipt = build_receipt(cfg, all_findings, result.summary(), economics, training_script(cfg), kind="run")
+    result.receipt = receipt
+    try:
+        result.receipt_path = write_receipt(receipt, stamp, work_root)
+    except OSError:
+        result.receipt_path = None
+    if dashboard:
+        try:
+            write_dashboard(dash, cfg, result, live=False)
+            result.dashboard_path = str(dash)
+        except OSError:
+            result.dashboard_path = None

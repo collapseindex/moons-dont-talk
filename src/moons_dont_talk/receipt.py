@@ -46,9 +46,14 @@ def build_receipt(
     canary_summary: Optional[dict[str, Any]],
     economics: Optional[dict[str, Any]],
     script: Optional[Path],
+    kind: str = "gate",
 ) -> dict[str, Any]:
+    # Everything that belongs to a receipt goes in before the hash is taken.
+    # Adding a field afterwards makes the receipt disagree with its own digest,
+    # which is what D-007 was.
     body: dict[str, Any] = {
         "schema": RECEIPT_SCHEMA,
+        "kind": kind,
         "engine": {"name": ENGINE_NAME, "version": __version__},
         "created_at": _now_iso(),
         "config_path": str(cfg.path) if cfg.path else None,

@@ -1,0 +1,52 @@
+# The same toy job as mdt.yaml, but as a recipe: no launcher script, no
+# argument parser, no step loop. mdt owns all of that; recipe_toy.py is the model.
+#
+#   python examples/make_data.py
+#   mdt run -c examples/mdt_recipe.yaml
+version: 1
+
+train:
+  recipe: "recipe_toy:ToyRecipe"
+  max_steps: 400
+  per_device_batch_size: 16
+  grad_accum: 1
+  num_devices: 1
+  checkpoint_every: 100
+  eval_every: 200
+  learning_rate: 0.5
+  max_seq_len: 64
+  output_dir: runs/recipe
+
+data:
+  train: data/train.jsonl
+  val: data/val.jsonl
+  text_field: text
+  label_field: label
+
+canary:
+  steps: 20
+  checkpoint_every: 10
+  resume_steps: 5
+  timeout_s: 120
+
+run:
+  max_restarts: 3
+  resume: true
+  keep_last: 3
+  seed: 0
+  dashboard_every_s: 5
+
+params:
+  lr: 0.5
+  train_file: data/train.jsonl
+
+requirements:
+  max_train_val_overlap_pct: 0.0
+  max_duplicate_pct: 1.0
+  max_malformed_pct: 0.5
+  min_free_disk_gb: 1
+  max_hours: 2
+  max_cost_usd: 5
+
+economics:
+  gpu_hourly_usd: 2.50
