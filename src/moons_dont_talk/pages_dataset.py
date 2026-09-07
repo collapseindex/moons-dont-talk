@@ -42,7 +42,7 @@ document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-act]');
   if (!el) return;
   const act = el.dataset.act;
-  if (act === 'tab') { ev.preventDefault(); tab(el.dataset.tab); }
+  if (act === 'hf') { ev.preventDefault(); showHf(); }
   else if (act === 'inspect') { ev.preventDefault(); inspect(val('p')); }
   else if (act === 'browse') { ev.preventDefault(); browse(el.dataset.dir || ''); }
   else if (act === 'pick') { ev.preventDefault(); $('p').value = el.dataset.path; inspect(el.dataset.path); }
@@ -53,6 +53,9 @@ document.addEventListener('click', (ev) => {
   else if (act === 'reset') { ev.preventDefault(); render(); }
   else if (act === 'choose') { ev.preventDefault(); $('filepick').click(); }
 });
+document.addEventListener('toggle', (ev) => {
+  if (ev.target.id === 'hereblock' && ev.target.open && !$('browser').innerHTML) browse('');
+}, true);
 document.addEventListener('change', (ev) => {
   const el = ev.target;
   if (el.dataset.act === 'drop') {
@@ -73,11 +76,10 @@ document.addEventListener('input', (ev) => {
   touched();
 });
 
-function tab(which) {
-  for (const name of ['local', 'hf']) {
-    $('pane-' + name).style.display = (name === which) ? 'block' : 'none';
-    $('t-' + name).className = 'tab' + (name === which ? ' on' : '');
-  }
+function showHf() {
+  const pane = $('hfpane');
+  pane.style.display = (pane.style.display === 'none') ? 'block' : 'none';
+  if (pane.style.display === 'block') $('hfid').focus();
 }
 
 // ---- picking a file that is already here
@@ -144,7 +146,7 @@ async function grab() {
     {dataset: val('hfid'), config: sel[0], split: sel[1], n: +val('hfn')});
   if (!j.ok) { out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }
   $('p').value = j.rel;
-  tab('local');
+  $('hfpane').style.display = 'none';
   inspect(j.rel);
 }
 
@@ -315,65 +317,83 @@ def _js_string(text: str) -> str:
 
 
 def markup(path_value: str, dino_ok: bool, dino_note: str) -> str:
-    """The static part of stage 1."""
-    battery_btn = ('<button class="ghost" data-act="battery">Run the full battery</button>'
-                   f'<span class="note" style="margin-left:10px">{html.escape(dino_note)}</span>'
-                   if dino_ok else
-                   f'<span class="note">{html.escape(dino_note)}</span>')
+    """One box. Drop something on it, or press one of the two buttons in it."""
     return f"""<h1>1 · Dataset</h1>
-<p class="lede">A dataset is a file on this machine. Pick one that is already here, drop one in,
-or pull one down from Hugging Face and it becomes a file here too. Nothing is sent anywhere.</p>
+<p class="lede">A dataset is a file on this machine. Drop one in, browse for one, or pull one
+down from Hugging Face and it becomes a file here too. Nothing is sent anywhere.</p>
 
-<div class="panel">
-  <div class="tabs">
-    <button class="tab on" id="t-local" data-act="tab" data-tab="local">A file here</button>
-    <button class="tab" id="t-hf" data-act="tab" data-tab="hf">Hugging Face</button>
-  </div>
-
-  <div id="pane-local">
-    <div class="row" style="grid-template-columns:1fr auto auto">
-      <div><label for="p">Path to the dataset</label>
-        <input id="p" placeholder="data/train.jsonl" value="{html.escape(path_value)}"></div>
-      <div style="align-self:end"><button data-act="inspect">Look at it</button></div>
-      <div style="align-self:end"><button class="ghost" data-act="choose">Choose a file…</button></div>
+<div class="dropbox" id="dropbox">
+  <div class="dropbox-in">
+    <div class="dropbox-moon" aria-hidden="true"></div>
+    <h2 class="dropbox-h">Drop a dataset here</h2>
+    <div class="dropbox-btns">
+      <button data-act="choose">Browse…</button>
+      <button class="ghost" data-act="hf">Hugging Face</button>
     </div>
-    <input type="file" id="filepick" accept=".jsonl,.ndjson,.json,.csv,.tsv" style="display:none">
-    <p class="note">JSONL, NDJSON, CSV and TSV. A file you choose or drop is <b>copied into the
-    working directory</b>, because a browser will not tell a program where a file lives.
-    Everything else is read in place.</p>
-    <div id="browser" class="browser"></div>
-  </div>
-
-  <div id="pane-hf" style="display:none">
-    <div class="row" style="grid-template-columns:1fr auto">
-      <div><label for="hfid">Dataset id</label>
-        <input id="hfid" placeholder="stanfordnlp/imdb"></div>
-      <div style="align-self:end"><button data-act="splits">Find the splits</button></div>
-    </div>
-    <div id="hfsplits"></div>
-    <p class="note"><b>This is the one outbound request the app makes</b>, and only when you ask
-    for it. The rows are written to a local file and everything after that treats it as what it
-    is: a file here.</p>
+    <p class="note">JSONL, NDJSON, CSV or TSV. A file you drop or browse to is
+    <b>copied into the working directory</b>, because a browser will not tell a program
+    where a file lives.</p>
   </div>
 </div>
+<input type="file" id="filepick" accept=".jsonl,.ndjson,.json,.csv,.tsv" style="display:none">
 
-<div class="dropnote">Drop a file anywhere on this page</div>
+<div class="panel" id="hfpane" style="display:none">
+  <div class="row" style="grid-template-columns:1fr auto">
+    <div><label for="hfid">Dataset id</label>
+      <input id="hfid" placeholder="stanfordnlp/imdb"></div>
+    <div style="align-self:end"><button data-act="splits">Find the splits</button></div>
+  </div>
+  <div id="hfsplits"></div>
+  <p class="note"><b>This is the one outbound request the app makes</b>, and only when you ask
+  for it. The rows are written to a local file and everything after that treats it as what it
+  is: a file here.</p>
+</div>
+
+<details class="here" id="hereblock">
+  <summary>Or use a file already in the working directory</summary>
+  <div class="row" style="grid-template-columns:1fr auto;margin:10px 0 0">
+    <div><input id="p" placeholder="data/train.jsonl" value="{html.escape(path_value)}"></div>
+    <div><button class="ghost" data-act="inspect">Load that path</button></div>
+  </div>
+  <div id="browser" class="browser"></div>
+</details>
+
 <div id="out"></div>"""
 
 
 CSS = """
-.browser {{ margin-top:12px; border-top:1px solid var(--rule); padding-top:10px; }}
-.crumbs {{ font-size:12px; color:var(--ink3); margin-bottom:8px; }}
-.crumbs a {{ color:var(--accent); text-decoration:none; }}
-.files {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:2px; }}
-a.file {{ display:block; padding:6px 9px; border-radius:5px; text-decoration:none;
+/* Substituted into the layout, never formatted by it: braces stay single. */
+.dropbox { border:2px dashed var(--rule); border-radius:10px; background:var(--sky);
+           padding:34px 24px; text-align:center; transition:border-color .15s, background .15s; }
+.dropbox:hover { border-color:var(--accent); }
+body.dragging .dropbox { border-color:var(--accent); background:var(--accent-soft); }
+.dropbox-in { max-width:480px; margin:0 auto; }
+.dropbox-h { font-size:19px; font-weight:600; margin:0 0 4px; color:var(--ink);
+             text-transform:none; letter-spacing:0; }
+.dropbox-btns { display:flex; gap:10px; justify-content:center; margin:16px 0 14px; }
+.dropbox .note { margin:0; }
+.dropbox-moon { width:44px; height:44px; margin:0 auto 12px; border-radius:50%;
+                background:var(--moon-dark); box-shadow:inset -12px 0 0 0 var(--moon-lit),
+                0 0 22px var(--moon-glow); }
+details.here { margin-top:14px; }
+details.here > summary { cursor:pointer; font-size:13px; color:var(--ink3);
+                          list-style:none; padding:6px 2px; }
+details.here > summary::-webkit-details-marker { display:none; }
+details.here > summary::before { content:"\\25b8 "; }
+details.here[open] > summary::before { content:"\\25be "; }
+details.here > summary:hover { color:var(--accent); }
+.browser { margin-top:12px; border-top:1px solid var(--rule); padding-top:10px; }
+.crumbs { font-size:12px; color:var(--ink3); margin-bottom:8px; }
+.crumbs a { color:var(--accent); text-decoration:none; }
+.files { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:2px; }
+a.file { display:block; padding:6px 9px; border-radius:5px; text-decoration:none;
          color:var(--ink2); font-size:13px; overflow:hidden; text-overflow:ellipsis;
-         white-space:nowrap; }}
-a.file:hover {{ background:var(--accent-soft); color:var(--ink); }}
-a.file.dir {{ color:var(--ink3); }}
-a.file.dir::before {{ content:"\\25b8  "; }}
-.dropnote {{ display:none; position:fixed; inset:0; z-index:50; place-items:center;
+         white-space:nowrap; }
+a.file:hover { background:var(--accent-soft); color:var(--ink); }
+a.file.dir { color:var(--ink3); }
+a.file.dir::before { content:"\\25b8  "; }
+.dropnote { display:none; position:fixed; inset:0; z-index:50; place-items:center;
             background:var(--sky); opacity:.96; font-size:20px; font-weight:600;
-            color:var(--accent); border:3px dashed var(--accent); }}
-body.dragging .dropnote {{ display:grid; }}
+            color:var(--accent); border:3px dashed var(--accent); }
+body.dragging .dropnote { display:grid; }
 """

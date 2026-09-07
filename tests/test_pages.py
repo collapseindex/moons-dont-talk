@@ -85,3 +85,30 @@ def test_pages_render_without_a_config_or_a_dataset(work):
         assert page.lstrip().lower().startswith("<!doctype html>"), name
         assert "</aside>" in page, f"{name} lost the sidebar"
         assert "Traceback" not in page, f"{name} rendered an error"
+
+
+def test_no_page_emits_a_doubled_brace_in_its_css(work):
+    """CSS built in an f-string needs doubled braces; CSS substituted into one
+    needs single. Getting it backwards emits literal {{ }} and silently voids
+    the whole stylesheet, which is invisible until someone looks at the page."""
+    import re
+
+    for name, page in pages(work).items():
+        for css in re.findall(r"<style>(.*?)</style>", page, flags=re.S):
+            for token in ("{{", "}}"):
+                assert token not in css, (
+                    f"{name} emits a literal {token} in its CSS, so that block does nothing"
+                )
+
+
+def test_the_drop_box_is_the_way_in(work):
+    page = ui.page_dataset(ui.Session(work_dir=work))
+    assert 'id="dropbox"' in page
+    assert 'data-act="choose"' in page, "Browse"
+    assert 'data-act="hf"' in page, "Hugging Face"
+    assert "Drop a dataset here" in page
+    # the old tab strip and the bare path field are gone from the front
+    assert 'id="t-local"' not in page and 'id="t-hf"' not in page
+    assert page.index('id="dropbox"') < page.index('id="hereblock"'), (
+        "the box comes first; browsing the working directory is the fallback"
+    )
