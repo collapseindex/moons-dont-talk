@@ -16,7 +16,7 @@ and leaving a receipt and a dashboard for what actually happened.
 
 The gate was built in a day and tested the same day on a live Hugging Face
 `Trainer`, a rented T4, a rented A10G, and a 410m-parameter reproduction. Every
-one of those found something, and **fourteen of the first seventeen ledger
+one of those found something, and **sixteen of the first nineteen ledger
 entries are against this tool**:
 
 - an absurd learning rate did not produce NaN; it saturated the weights and the loss read exactly 0.0000, which the gate cleared ([D-001](FINDINGS.md#d-001), [O-001](FINDINGS.md#o-001))
@@ -32,13 +32,14 @@ entries are against this tool**:
 - the gate printed `effective batch = 32` for a job that trained at 8, because `grad_accum` was read by a check and by nothing else ([D-011](FINDINGS.md#d-011))
 - every restart row in every receipt recorded where the attempt ended in the field for where it started ([D-012](FINDINGS.md#d-012))
 - a resumed run drew a loss curve that folded back on itself, and a run with a custom checkpoint directory failed its own checkpoint check ([D-013](FINDINGS.md#d-013), [D-014](FINDINGS.md#d-014))
+- the dashboard's own decimation deleted the loss spikes the tool exists to catch ([D-015](FINDINGS.md#d-015))
 
 Each is one entry in **[FINDINGS.md](FINDINGS.md)** with the record and the
 command that reproduces it.
 
 | series | count | what it records |
 |---|--:|---|
-| **D** | 14 | defects in moons-dont-talk itself (one open) |
+| **D** | 16 | defects in moons-dont-talk itself (one open) |
 | **O** | 2 | observations about real training runs |
 | **N** | 2 | negative results and proposed checks, recorded rather than dropped |
 
@@ -138,6 +139,14 @@ One HTML file with the run baked into it: the loss curve as inline SVG, every
 check by phase, the attempt timeline if it restarted, steps against target,
 wall time, and cost against budget. While a run is going it rewrites itself on
 a cadence and carries a refresh header, so an open browser tab is a live view.
+
+The curve draws **dashed rules at every restart and checkpoint**, because a loss
+jump at a restart boundary is the signature of optimizer, scheduler or RNG state
+not coming back, and it is invisible when the attempts table is below the chart.
+Long runs are decimated by keeping the minimum, maximum and last value per
+bucket with the envelope shaded, so a spike survives decimation instead of being
+sampled away. Log scale when the values span more than a decade. Point tooltips
+are SVG `<title>` elements, which the browser renders natively with no script.
 
 No server, no CDN, no build step, no dependencies. This tool promises that
 nothing leaves your machine, and a script tag pointing at a CDN would quietly

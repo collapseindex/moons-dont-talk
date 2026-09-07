@@ -38,15 +38,24 @@ PHASE_TITLE = {
 }
 
 
-def _downsample(points: list[tuple[int, float]], limit: int = MAX_POINTS) -> list[tuple[int, float]]:
-    """Keep the shape and the endpoints. A run of 400,000 steps should not
-    produce a 40 MB HTML file."""
+def _buckets(points: list[tuple[int, float]], limit: int = MAX_POINTS) -> list[tuple[int, float, float, float]]:
+    """Reduce to at most `limit` buckets of (step, low, high, last).
+
+    Not strided sampling. Taking every Nth point throws away whatever happened
+    between the samples, and what happens between the samples is the loss spike
+    this tool exists to catch (D-015). Keeping the min and max of each bucket
+    preserves the envelope, so a spike survives decimation as a tall band."""
+    if not points:
+        return []
     if len(points) <= limit:
-        return points
-    stride = len(points) / limit
-    out = [points[int(i * stride)] for i in range(limit)]
-    if out[-1] != points[-1]:
-        out[-1] = points[-1]
+        return [(s, v, v, v) for s, v in points]
+    per = len(points) / limit
+    out = []
+    for i in range(limit):
+        lo_i, hi_i = int(i * per), int((i + 1) * per)
+        chunk = points[lo_i:hi_i] or points[lo_i:lo_i + 1]
+        vals = [v for _, v in chunk]
+        out.append((chunk[-1][0], min(vals), max(vals), chunk[-1][1]))
     return out
 
 
@@ -60,19 +69,35 @@ def _fmt_dur(seconds: float) -> str:
     return f"{s}s"
 
 
-def _chart(points: list[tuple[int, float]]) -> str:
+def _chart(points: list[tuple[int, float]], events: Optional[list[tuple[int, str]]] = None) -> str:
+    """The loss curve, with the run's own events drawn on it.
+
+    Marking restarts and checkpoints on the x axis is the point. A loss jump at
+    a restart boundary is the signature of optimizer, scheduler or RNG state not
+    coming back, and it is invisible when the attempts table sits below the
+    chart. Every major tracker has had this as an open request for years."""
     if not points:
         return '<p class="empty">No loss reported yet.</p>'
-    pts = _downsample(points)
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
+    b = _buckets(points)
+    xs = [p[0] for p in b]
+    lows = [p[1] for p in b]
+    highs = [p[2] for p in b]
     x0, x1 = min(xs), max(xs)
-    y0, y1 = min(ys), max(ys)
+    y0, y1 = min(lows), max(highs)
     if x1 == x0:
         x1 = x0 + 1
-    if y1 == y0:
-        y1 = y0 + max(abs(y0) * 0.1, 1e-6)
-    span_x, span_y = x1 - x0, y1 - y0
+
+    # Log scale when the values span more than a decade, which is the usual
+    # shape of a loss curve and otherwise crushes everything after step 50 into
+    # one flat line. Never with a non-positive value present: log has no answer
+    # for those and silently dropping them would hide data.
+    log_y = y0 > 0 and y1 / y0 > 10
+    import math
+    tf = (lambda v: math.log10(v)) if log_y else (lambda v: v)
+    t0, t1 = tf(y0), tf(y1)
+    if t1 == t0:
+        t1 = t0 + max(abs(t0) * 0.1, 1e-6)
+    span_x, span_t = x1 - x0, t1 - t0
     iw = CHART_W - PAD_L - PAD_R
     ih = CHART_H - PAD_T - PAD_B
 
@@ -80,28 +105,53 @@ def _chart(points: list[tuple[int, float]]) -> str:
         return PAD_L + (x - x0) / span_x * iw
 
     def py(y: float) -> float:
-        return PAD_T + (y1 - y) / span_y * ih
+        return PAD_T + (t1 - tf(y)) / span_t * ih
 
-    line = " ".join(f"{px(x):.1f},{py(y):.1f}" for x, y in pts)
-    area = f"{px(x0):.1f},{PAD_T + ih:.1f} " + line + f" {px(x1):.1f},{PAD_T + ih:.1f}"
+    line = " ".join(f"{px(s):.1f},{py(last):.1f}" for s, _, _, last in b)
+    # the min/max envelope as a band behind the line, so a decimated spike still shows
+    band = ([f"{px(s):.1f},{py(hi):.1f}" for s, _, hi, _ in b]
+            + [f"{px(s):.1f},{py(lo):.1f}" for s, lo, _, _ in reversed(b)])
 
     grid, labels = [], []
     for i in range(5):
-        y = y1 - span_y * i / 4
-        yy = py(y)
+        t = t1 - span_t * i / 4
+        y = (10 ** t) if log_y else t
+        yy = PAD_T + (t1 - t) / span_t * ih
         grid.append(f'<line x1="{PAD_L}" y1="{yy:.1f}" x2="{CHART_W - PAD_R}" y2="{yy:.1f}" class="grid"/>')
         labels.append(f'<text x="{PAD_L - 8}" y="{yy + 4:.1f}" class="ytick">{y:.4g}</text>')
     for i in range(5):
         x = x0 + span_x * i / 4
-        xx = px(x)
-        labels.append(f'<text x="{xx:.1f}" y="{CHART_H - 8}" class="xtick">{int(x):,}</text>')
+        labels.append(f'<text x="{px(x):.1f}" y="{CHART_H - 8}" class="xtick">{int(x):,}</text>')
 
-    last_x, last_y = px(pts[-1][0]), py(pts[-1][1])
-    return f"""<svg viewBox="0 0 {CHART_W} {CHART_H}" class="chart" role="img" aria-label="training loss by step">
+    marks = []
+    for step, kind in (events or []):
+        if not (x0 <= step <= x1):
+            continue
+        mx = px(step)
+        cls = "mark-restart" if kind == "restart" else "mark-ckpt"
+        label = f"restarted at step {step:,}" if kind == "restart" else f"checkpoint at step {step:,}"
+        marks.append(
+            f'<line x1="{mx:.1f}" y1="{PAD_T}" x2="{mx:.1f}" y2="{PAD_T + ih}" class="{cls}">'
+            f'<title>{html.escape(label)}</title></line>'
+        )
+
+    # a handful of native tooltips: <title> inside SVG needs no JavaScript
+    dots = []
+    every = max(1, len(b) // 40)
+    for i in range(0, len(b), every):
+        s, _, _, v = b[i]
+        dots.append(f'<circle cx="{px(s):.1f}" cy="{py(v):.1f}" r="6" class="hit">'
+                    f'<title>step {s:,}  loss {v:.4f}</title></circle>')
+
+    last_s, _, _, last_v = b[-1]
+    scale_note = "log scale" if log_y else "linear scale"
+    return f"""<svg viewBox="0 0 {CHART_W} {CHART_H}" class="chart" role="img" aria-label="training loss by step, {scale_note}">
   {''.join(grid)}
-  <polyline points="{area}" class="area"/>
+  {''.join(marks)}
+  <polyline points="{' '.join(band)}" class="area"/>
   <polyline points="{line}" class="line"/>
-  <circle cx="{last_x:.1f}" cy="{last_y:.1f}" r="4" class="head"/>
+  {''.join(dots)}
+  <circle cx="{px(last_s):.1f}" cy="{py(last_v):.1f}" r="4" class="head"/>
   {''.join(labels)}
 </svg>"""
 
@@ -156,6 +206,19 @@ def render(cfg: "JobConfig", result: "RunResult", live: bool = False) -> str:
         first, last = curve[0][1], curve[-1][1]
         stats.append(_stat("Loss", f"{last:.4f}", f"from {first:.4f}"))
 
+    events: list[tuple[int, str]] = []
+    for a in getattr(result, "attempts", []):
+        if getattr(a, "resumed_from_step", None):
+            events.append((a.resumed_from_step, "restart"))
+    for step in sorted(set(getattr(result, "checkpoints", []) or [])):
+        events.append((step, "checkpoint"))
+    n_restarts = sum(1 for _, k in events if k == "restart")
+    chart_note = (
+        f"Dashed red rules mark the {n_restarts} restart(s): a jump there means optimizer, "
+        "scheduler or RNG state did not come back."
+        if n_restarts else "Faint rules mark checkpoints."
+    )
+
     bar = ""
     if target:
         bar = f'<div class="bar"><span style="width:{min(100.0, pct):.2f}%"></span></div>'
@@ -196,7 +259,8 @@ def render(cfg: "JobConfig", result: "RunResult", live: bool = False) -> str:
             f"{cov['unavailable']} unavailable"
         )
 
-    refresh = '<meta http-equiv="refresh" content="10">' if live else ""
+    every = int(max(2, getattr(getattr(cfg, "run", None), "dashboard_every_s", 10) or 10))
+    refresh = f'<meta http-equiv="refresh" content="{every}">' if live else ""
     badge = '<span class="live">LIVE</span>' if live else ""
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
 
@@ -261,6 +325,9 @@ h3 {{ font-size:13px; text-transform:uppercase; letter-spacing:0.06em; color:var
 .chart .line {{ fill:none; stroke:var(--accent); stroke-width:2; stroke-linejoin:round; }}
 .chart .area {{ fill:var(--accent-soft); stroke:none; }}
 .chart .head {{ fill:var(--accent); }}
+.chart .hit {{ fill:transparent; }}
+.chart .mark-restart {{ stroke:var(--fail); stroke-width:1.5; stroke-dasharray:3 3; }}
+.chart .mark-ckpt {{ stroke:var(--ink3); stroke-width:1; stroke-dasharray:1 5; opacity:0.6; }}
 .chart .ytick {{ fill:var(--ink3); font-size:11px; text-anchor:end; font-variant-numeric:tabular-nums; }}
 .chart .xtick {{ fill:var(--ink3); font-size:11px; text-anchor:middle; font-variant-numeric:tabular-nums; }}
 table.checks {{ width:100%; border-collapse:collapse; font-size:13px; }}
@@ -301,8 +368,9 @@ footer {{ margin-top:40px; padding-top:14px; border-top:1px solid var(--rule);
 
 <h2>Loss</h2>
 <p class="lede">Falling loss means the optimizer is working. It does not mean the model
-learned the thing you wanted. Score it on held-out data before you believe it.</p>
-<div class="panel">{_chart(curve)}</div>
+learned the thing you wanted. Score it on held-out data before you believe it.
+{chart_note}</p>
+<div class="panel">{_chart(curve, events)}</div>
 
 {attempts_html}
 

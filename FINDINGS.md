@@ -13,7 +13,7 @@ would be the first dishonest thing in this file:
 | **N** | a negative result: something that held everywhere it was tried, recorded so the absence of a finding is itself on record |
 
 Ids are permanent. A withdrawn entry keeps its id and gains a `WITHDRAWN`
-status with the evidence that killed it. Fourteen of the first seventeen entries
+status with the evidence that killed it. Sixteen of the first nineteen entries
 are against this tool, which is the number to read first.
 
 **Reproducing anything here** needs no API key and no spend unless the entry
@@ -331,6 +331,42 @@ whose checkpoints were sitting exactly where it asked for them.
 
 The directory is now passed in. Two independent sources of the same fact is one
 too many, which is the general form of this defect.
+
+### D-015
+**The dashboard's decimation deleted the spikes the tool exists to catch**
+`dashboard._downsample` · 2026-09-07 · fixed
+
+Any run over 1,500 steps was reduced with `points[int(i * stride)]`: keep every
+Nth point, discard everything between. Whatever happened between two samples
+was not drawn. A loss spike is a small number of steps, so on a long run the
+one event `canary-loss-divergence` exists to catch was the event most likely to
+vanish from the picture of it.
+
+TensorBoard has the same class of problem by reservoir sampling and it is a
+known complaint. W&amp;B's default is the fix: bucket the x axis and keep the
+minimum, maximum and last value of each bucket, drawing the line through
+`last` with the min-max envelope shaded behind it. A spike then survives
+decimation as a tall band rather than disappearing.
+
+Now `_buckets()`. Also added, from the same survey: log scale when the values
+span more than a decade and none is non-positive, dashed rules on the x axis at
+every restart and checkpoint, and `<title>` elements for native browser
+tooltips, which need no JavaScript.
+
+The restart rules are the one worth naming. A loss jump at a restart boundary
+is the signature of optimizer, scheduler or RNG state failing to come back, and
+it was invisible while the attempts table sat below the chart. No major tracker
+draws it; the TensorBoard request for reference lines has been open since 2019.
+
+### D-016
+**The dashboard refreshed every 10 seconds no matter what the config said**
+`dashboard.render` · 2026-09-07 · fixed
+
+`run.dashboard_every_s` controls how often the file is rewritten. The meta
+refresh tag inside it was the literal `content="10"`. Set the interval to 60
+and the browser reloaded six times per new version; set it to 5 and the page
+showed stale numbers most of the time. Two numbers for one fact, and only one
+of them was the one the user set.
 
 ## Observations about training runs
 

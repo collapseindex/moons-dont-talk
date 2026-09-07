@@ -40,6 +40,7 @@ from .protocol import (
     ENV_MAX_STEPS,
     ENV_RESUME_FROM,
     ENV_TELEMETRY,
+    EVENT_CHECKPOINT,
     EVENT_END,
     EVENT_STEP,
     parse_loss,
@@ -113,6 +114,7 @@ class RunResult:
     steps_done: int = 0
     target_steps: Optional[int] = None
     losses: list[tuple[int, float]] = field(default_factory=list)
+    checkpoints: list[int] = field(default_factory=list)   # steps a checkpoint was written at
     wall_s: float = 0.0
     cost_usd: Optional[float] = None
     stopped_reason: Optional[str] = None
@@ -144,6 +146,7 @@ class RunResult:
             "first_loss": first,
             "last_loss": last,
             "stopped_reason": self.stopped_reason,
+            "checkpoints": sorted(set(self.checkpoints)),
             "telemetry": self.telemetry_path,
         }
 
@@ -346,6 +349,8 @@ def run_training(
                         result.steps_done = max(result.steps_done, step)
                     if loss is not None and loss == loss and isinstance(step, int):
                         result.losses.append((step, loss))
+                elif kind == EVENT_CHECKPOINT and isinstance(ev.get("step"), int):
+                    result.checkpoints.append(ev["step"])
                 elif kind == EVENT_END and ev.get("status") == "error":
                     say(f"  trainer reported an error: {ev.get('message')}")
 
