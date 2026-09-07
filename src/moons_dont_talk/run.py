@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -50,12 +49,18 @@ from .receipt import build_receipt, stamp_now, write_receipt
 
 PHASE_RUN = "run"
 CHECKPOINT_PREFIX = "step-"
+STATE_FILE = ".mdt_checkpoint.json"
 POLL_S = 0.5
 STDERR_TAIL_CHARS = 4000
 
 
 def latest_checkpoint_dir(ckpt_dir: Path) -> Optional[tuple[int, Path]]:
-    """The highest-numbered checkpoint on disk, not the one a log claims."""
+    """The highest COMPLETE checkpoint on disk, not the one a log claims.
+
+    Complete means the state file is there, which the writer only creates after
+    the recipe's save has returned. A directory left half-written by a killed
+    process has files in it and is not a checkpoint (D-009); resuming from one
+    is worse than not resuming at all, because it looks like it worked."""
     if not ckpt_dir.exists():
         return None
     best: Optional[tuple[int, Path]] = None
@@ -66,9 +71,20 @@ def latest_checkpoint_dir(ckpt_dir: Path) -> Optional[tuple[int, Path]]:
             step = int(p.name[len(CHECKPOINT_PREFIX):])
         except ValueError:
             continue
-        if any(p.iterdir()) and (best is None or step > best[0]):
+        if (p / STATE_FILE).exists() and (best is None or step > best[0]):
             best = (step, p)
     return best
+
+
+def incomplete_checkpoints(ckpt_dir: Path) -> list[Path]:
+    """Checkpoint directories with no state file: started and never finished."""
+    if not ckpt_dir.exists():
+        return []
+    out = []
+    for p in ckpt_dir.iterdir():
+        if p.is_dir() and p.name.startswith(CHECKPOINT_PREFIX) and not (p / STATE_FILE).exists():
+            out.append(p)
+    return sorted(out)
 
 
 @dataclass
@@ -106,9 +122,19 @@ class RunResult:
     receipt_path: Optional[Path] = None
     gate_findings: list[Finding] = field(default_factory=list)
 
+    def curve(self) -> list[tuple[int, float]]:
+        """One point per step, in step order. A resume replays the steps between
+        the last checkpoint and the crash, so the raw list holds a step number
+        twice; the later value is the one that happened (D-013)."""
+        by_step: dict[int, float] = {}
+        for step, loss in self.losses:
+            by_step[step] = loss
+        return sorted(by_step.items())
+
     def summary(self) -> dict[str, Any]:
-        first = self.losses[0][1] if self.losses else None
-        last = self.losses[-1][1] if self.losses else None
+        curve = self.curve()
+        first = curve[0][1] if curve else None
+        last = curve[-1][1] if curve else None
         return {
             "steps_reached": self.steps_done,
             "target_steps": self.target_steps,
@@ -134,6 +160,7 @@ class RunResult:
 def _recipe_env(cfg: JobConfig, work: Path, ckpt_dir: Path, tele: Path, resume: Optional[Path]) -> dict[str, str]:
     from .adapters.recipe_entry import (
         ENV_EVAL_EVERY,
+        ENV_GRAD_ACCUM,
         ENV_GROUP,
         ENV_OUT_DIR,
         ENV_PARAMS,
@@ -155,7 +182,11 @@ def _recipe_env(cfg: JobConfig, work: Path, ckpt_dir: Path, tele: Path, resume: 
         env[ENV_RECIPE] = cfg.train.recipe
         env[ENV_RECIPE_PATH] = str(cfg.base_dir)
         env[ENV_PARAMS] = json.dumps(cfg.params, default=str)
-        env[ENV_GROUP] = str(cfg.train.per_device_batch_size or cfg.train.grad_accum or 1)
+        # These are different numbers with different units. Before D-011 they
+        # were fused with an `or`, so a job that set only grad_accum was told
+        # its batch size was the accumulation factor.
+        env[ENV_GROUP] = str(cfg.train.per_device_batch_size or 1)
+        env[ENV_GRAD_ACCUM] = str(max(1, cfg.train.grad_accum or 1))
         env[ENV_SEED] = str(cfg.run.seed)
     return env
 
@@ -302,6 +333,7 @@ def run_training(
             result.findings.append(Finding("run-launch", FAIL, f"could not launch {cmd[0]!r}: {exc}", PHASE_RUN))
             break
 
+        attempt_started_at = start_steps if resume else None
         stopped = None
         while True:
             events, offset = _tail_events(tele, offset)
@@ -366,7 +398,7 @@ def run_training(
         if log_path.exists():
             tail = log_path.read_text(encoding="utf-8", errors="replace")[-STDERR_TAIL_CHARS:]
         result.attempts.append(
-            Attempt(attempt_index, result.steps_done if resume else None, exit_code, result.steps_done, time.perf_counter() - t0, tail)
+            Attempt(attempt_index, attempt_started_at, exit_code, result.steps_done, time.perf_counter() - t0, tail)
         )
 
         if stopped:
@@ -382,12 +414,12 @@ def run_training(
         say(f"[run] attempt {attempt_index} exited {exit_code}; resuming from {found[1].name}")
 
     result.wall_s = time.perf_counter() - t_run
-    result.findings.extend(_judge(cfg, result))
+    result.findings.extend(_judge(cfg, result, ckpt_dir))
     _finish(cfg, result, stamp, work_root, tele, dash_path, dashboard)
     return result
 
 
-def _judge(cfg: JobConfig, result: RunResult) -> list[Finding]:
+def _judge(cfg: JobConfig, result: RunResult, ckpt_dir: Optional[Path] = None) -> list[Finding]:
     """The run's own checks. Same rule as everywhere else in this tool: a thing
     that could not be evaluated says so rather than passing quietly."""
     out: list[Finding] = []
@@ -419,16 +451,17 @@ def _judge(cfg: JobConfig, result: RunResult) -> list[Finding]:
     else:
         out.append(Finding("run-restarts", FAIL, f"{restarts} restart(s), past the limit of {cfg.run.max_restarts}", PHASE_RUN))
 
-    if not result.losses:
+    curve = result.curve()
+    if not curve:
         out.append(Finding("run-loss-finite", UNAVAILABLE, "the trainer reported no loss", PHASE_RUN))
         out.append(Finding("run-loss-trend", UNAVAILABLE, "the trainer reported no loss", PHASE_RUN))
     else:
-        first, last_loss = result.losses[0][1], result.losses[-1][1]
-        bad = [s for s, v in result.losses if v != v or v in (float("inf"), float("-inf"))]
+        first, last_loss = curve[0][1], curve[-1][1]
+        bad = [s for s, v in curve if v != v or v in (float("inf"), float("-inf"))]
         if bad:
             out.append(Finding("run-loss-finite", FAIL, f"non-finite loss first at step {bad[0]}", PHASE_RUN))
         else:
-            out.append(Finding("run-loss-finite", PASS, f"all {len(result.losses)} losses finite "
+            out.append(Finding("run-loss-finite", PASS, f"all {len(curve)} losses finite "
                                                         f"(first {first:.4f}, last {last_loss:.4f})", PHASE_RUN))
         if last_loss < first:
             out.append(Finding("run-loss-trend", PASS, f"loss fell {first:.4f} -> {last_loss:.4f}", PHASE_RUN))
@@ -437,9 +470,9 @@ def _judge(cfg: JobConfig, result: RunResult) -> list[Finding]:
                                                        "Falling loss is not success, and neither is this number by itself.",
                                PHASE_RUN))
 
-    ckpts = [a for a in result.attempts]
     if cfg.train.checkpoint_every:
-        found = latest_checkpoint_dir(Path(result.telemetry_path).parent / "ckpt") if result.telemetry_path else None
+        # the directory the run actually used, not one re-derived from a path (D-014)
+        found = latest_checkpoint_dir(ckpt_dir) if ckpt_dir else None
         if found:
             out.append(Finding("run-checkpoint-final", PASS, f"last checkpoint on disk is step {found[0]}", PHASE_RUN))
         else:

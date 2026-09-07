@@ -13,8 +13,8 @@ would be the first dishonest thing in this file:
 | **N** | a negative result: something that held everywhere it was tried, recorded so the absence of a finding is itself on record |
 
 Ids are permanent. A withdrawn entry keeps its id and gains a `WITHDRAWN`
-status with the evidence that killed it. Seven of the first ten entries are
-against this tool, which is the number to read first.
+status with the evidence that killed it. Fourteen of the first seventeen entries
+are against this tool, which is the number to read first.
 
 **Reproducing anything here** needs no API key and no spend unless the entry
 says otherwise:
@@ -173,6 +173,165 @@ asserts the kind, and `test_receipt.py` covers the round trip.
 Found by running `mdt verify` on the first receipt the new command produced,
 which was luck: nothing in the suite verified a run receipt yet. It does now.
 
+### D-008
+**A resumed run re-trained on the batches it had already done**
+`adapters/recipe_entry` / `mdt run` · 2026-09-07 · fixed
+
+A probe recipe recorded every `(epoch, batch)` it trained on and killed itself
+at step 12 of a 20-step run that checkpointed every 5 steps. The supervisor
+resumed from step 10 and finished. The record:
+
+    distinct (epoch, batch) pairs trained: 12
+    epoch 0 batch 0 trained at steps [1, 11]
+    epoch 0 batch 1 trained at steps [2, 12]
+    ... eight more
+
+Twenty steps covered twelve distinct batches. The resumed process restored the
+step counter but started the loop at `epoch = 0`, so `batches()` reshuffled on
+`seed + 0` and yielded the same order the first attempt had already trained on.
+Half the run was duplicate work, and the model saw those examples twice, which
+is not the schedule the config describes.
+
+Nothing reported this. Loss kept falling, the step counter kept rising, the
+receipt said PASS. It is the same failure class as the rest of this ledger: a
+step that trusted something it had not verified, here trusting that a step
+number is enough to describe where a run is.
+
+`mdt` now writes `.mdt_checkpoint.json` into each checkpoint directory carrying
+the step, the epoch and the position within the epoch, and a resume restores
+all three and skips forward to it. After the fix the same probe covers all
+twenty distinct batches. Work between the last checkpoint and the crash is
+still redone, which is inherent to checkpointing rather than a defect.
+
+Regression: `tests/test_run.py::test_a_resumed_run_continues_the_order_instead_of_repeating_it`.
+
+Still not restored on resume, and not yet claimed anywhere: RNG state, and any
+optimizer or scheduler state the recipe's own `save` does not write. A resume
+is therefore close to an uninterrupted run, not identical to one. Documented
+rather than implied.
+
+### D-009
+**A checkpoint killed halfway through was treated as resumable**
+`run.latest_checkpoint_dir` · 2026-09-07 · fixed
+
+`latest_checkpoint_dir` accepted any directory named `step-N` that was not
+empty. A process killed while writing a checkpoint leaves exactly that: a
+directory with some of the files in it. The supervisor would pick it as the
+newest checkpoint and resume from a truncated file, which fails later and in a
+place that has nothing to do with the cause.
+
+Reproduced by writing `step-999/state.json` containing `{"value": 0.5` and
+asking for the latest checkpoint. It returned step 999.
+
+Completeness is now a marker: `.mdt_checkpoint.json` is written after the
+recipe's `save` returns, and a directory without it is not a checkpoint.
+`incomplete_checkpoints()` lists the leftovers so they are visible rather than
+silently skipped.
+
+Regression: `tests/test_run.py::test_a_half_written_checkpoint_is_not_resumable`.
+
+### D-010
+**`mdt run` has no stall timeout**
+`run.run_training` · 2026-09-07 · open
+
+The canary has `canary.timeout_s`. The supervised run has nothing equivalent:
+the poll loop waits on `proc.poll()` forever. A recipe that deadlocks, blocks
+on a network filesystem, or wedges a GPU is indistinguishable from a slow one,
+and the run burns wall-clock and money until a human notices.
+
+The budget check does eventually stop it when `max_hours` or `max_cost_usd` is
+set, which is a backstop rather than a fix, and neither is required. A run with
+no budget declared hangs indefinitely.
+
+Open because the remedy is a policy question rather than a code question: what
+counts as stalled depends on the step time of the job, and a fixed timeout
+would fire on any recipe with a long first step. Recorded before it is fixed so
+the gap is on the record while it exists.
+
+### D-011
+**The gate reported an effective batch size the runner did not deliver**
+`run._recipe_env` / `config-effective-batch` · 2026-09-07 · fixed
+
+`grad_accum` has been in the config schema since v0.1.0. One check read it, to
+print `effective batch = 8 x 4 accum x 1 devices = 32`. Nothing else in the
+recipe path ever read it. A job configured for an effective batch of 32 trained
+with an effective batch of 8, and the tool printed the 32 in a PASS line.
+
+Worse than a dead field. A dead field does nothing; this one produced a
+confident, specific, wrong number, in the phase whose whole job is to tell you
+what is about to happen.
+
+The same line had a second defect:
+
+    env[ENV_GROUP] = str(cfg.train.per_device_batch_size or cfg.train.grad_accum or 1)
+
+Batch size and accumulation factor are different quantities with different
+units, fused by an `or`. A config that set only `grad_accum: 4` told the recipe
+its batch size was 4.
+
+Fixed by delivering what the config declares: `ctx.grad_accum` now reaches the
+recipe, separately from `ctx.group`, and the check says plainly that mdt passes
+the number and the recipe is what honours it. mdt does not accumulate for you,
+because doing it correctly requires the token count of the whole accumulation
+window and only the recipe knows how to compute that.
+
+Found by a survey of how other trainers handle accumulation, not by a test,
+which is its own small lesson: the corpus only catches defects someone thought
+to plant.
+
+**The trap this sits next to**, now documented in `Recipe.train_step`: dividing
+each microbatch loss by `grad_accum` is not equivalent to one larger batch when
+sequences differ in length, because a mean-reduced loss has already divided by
+that microbatch's own token count. Short sequences end up weighted more per
+token. This shipped in every major trainer until October 2024
+([transformers#34191](https://github.com/huggingface/transformers/pull/34191),
+[#34198](https://github.com/huggingface/transformers/pull/34198), released in
+v4.46.0). Sum-reduce and divide once by the token count of the whole window.
+
+A check that would have caught it for everyone, and that mdt is the right shape
+to run, is recorded as [N-002](#n-002).
+
+### D-012
+**Every restart row in every receipt recorded the wrong starting step**
+`run.run_training` · 2026-09-07 · fixed
+
+    Attempt(attempt_index, result.steps_done if resume else None, ...)
+
+The second positional argument is `resumed_from_step`, meaning where the
+attempt began. `result.steps_done` at that point is where the attempt **ended**.
+So an attempt that resumed at step 100 and ran to 200 was recorded as having
+resumed from 200, and the dashboard's attempt table printed it.
+
+Small, and exactly the kind of thing this ledger exists for: the receipt is the
+product, and it was stating a fact that was not true. Fixed by capturing the
+step count before the attempt starts.
+
+### D-013
+**A resumed run drew a loss curve that folded back on itself**
+`run.RunResult` · 2026-09-07 · fixed
+
+Work between the last checkpoint and a crash is legitimately redone, so those
+step numbers appear twice in the telemetry. The result object appended both, so
+`losses` held step 11 twice, the "first" and "last" loss in the receipt could
+come from different attempts, and the dashboard's SVG polyline ran backwards
+along the x axis where the replay overlapped.
+
+`RunResult.curve()` now returns one point per step, later value wins, in step
+order. The judge, the receipt and the chart all read it.
+
+### D-014
+**A run with a custom checkpoint directory always failed its own checkpoint check**
+`run._judge` · 2026-09-07 · fixed
+
+`run-checkpoint-final` re-derived the checkpoint directory from the telemetry
+path instead of using the directory the run had just written to. `run.checkpoint_dir`
+is a supported config key, so any job that set it got
+`FAIL: checkpointing was configured but nothing is on disk` on a healthy run
+whose checkpoints were sitting exactly where it asked for them.
+
+The directory is now passed in. Two independent sources of the same fact is one
+too many, which is the general form of this defect.
+
 ## Observations about training runs
 
 ### O-001
@@ -204,6 +363,23 @@ pythia at this learning rate; the 160m zero was saturation ([O-001](#o-001)'s
 shape), not memorization. Settled [D-005](#d-005); led to [D-006](#d-006).
 
 ## Negative results
+
+### N-002
+**A preflight nobody runs: does `bs=b, ga=g` equal `bs=b*g, ga=1`?**
+`mdt gate` · 2026-09-07 · proposed, not built
+
+The October 2024 gradient accumulation bug ([D-011](#d-011)) was invisible for
+years because nobody ran the one experiment that exposes it: train a handful of
+steps at batch `b` with accumulation `g`, train the same steps at batch `b*g`
+with accumulation 1, same seed and same data order, and compare the losses.
+They should match to numerical tolerance. For every major trainer, they did not.
+
+That experiment is a preflight, it costs a few steps, and it is exactly the
+shape of everything else in this tool. Recorded here before it is built so the
+idea is dated and the gap is visible.
+
+Not built yet because it needs the recipe to expose an accumulation path, and
+mdt currently passes the accumulation factor without owning the loop.
 
 ### N-001
 **The checkpoint restore proof held on every substrate tried**

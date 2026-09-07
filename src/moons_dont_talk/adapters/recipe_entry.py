@@ -8,7 +8,9 @@ here is driven by the environment variables in protocol.py, plus:
     MDT_RECIPE       module:attr of the Recipe to run
     MDT_RECIPE_PATH  directory to put on sys.path first (the config's dir)
     MDT_PARAMS       JSON object handed to the recipe as ctx.params
-    MDT_GROUP        batch/group size reported to the recipe as ctx.group
+    MDT_GROUP        batch size reported to the recipe as ctx.group
+    MDT_GRAD_ACCUM   accumulation factor reported as ctx.grad_accum (the recipe
+                     does the accumulating; mdt only carries the number)
     MDT_SEED         base seed; the recipe shuffles on seed + epoch
     MDT_OUT_DIR      the run directory
     MDT_EVAL_EVERY   run Recipe.evaluate every N steps (0 = only at the end)
@@ -35,11 +37,18 @@ ENV_RECIPE = "MDT_RECIPE"
 ENV_RECIPE_PATH = "MDT_RECIPE_PATH"
 ENV_PARAMS = "MDT_PARAMS"
 ENV_GROUP = "MDT_GROUP"
+ENV_GRAD_ACCUM = "MDT_GRAD_ACCUM"
 ENV_SEED = "MDT_SEED"
 ENV_OUT_DIR = "MDT_OUT_DIR"
 ENV_EVAL_EVERY = "MDT_EVAL_EVERY"
 
 CHECKPOINT_PREFIX = "step-"
+# mdt writes this file into a checkpoint directory AFTER the recipe's own save
+# returns. Its presence is what makes a checkpoint resumable, so a process
+# killed mid-save leaves a directory that is visibly incomplete (D-009), and it
+# carries the epoch so a resumed run does not re-walk an order it already
+# trained on (D-008).
+STATE_FILE = ".mdt_checkpoint.json"
 # A guard against a batches() that yields nothing: without it an empty
 # iterable would spin epochs forever and look like a hang.
 MAX_EMPTY_EPOCHS = 3
@@ -130,6 +139,7 @@ def main() -> int:
         epoch=0,
         max_steps=max_steps,
         group=_int_env(ENV_GROUP, 1) or 1,
+        grad_accum=_int_env(ENV_GRAD_ACCUM, 1) or 1,
         seed=_int_env(ENV_SEED, 0),
         out_dir=Path(os.environ.get(ENV_OUT_DIR) or "."),
         checkpoint_dir=ckpt_dir,
@@ -159,7 +169,17 @@ def main() -> int:
         if step is not None:
             ctx.step = step
             ctx.resumed_from_step = step
-        ctx.log(f"resumed from {resume_path.name}")
+        # Restore where in the schedule we were. Without this the loop starts at
+        # epoch 0 again and batches() reshuffles on seed + 0, so a resumed run
+        # re-trains on the exact batches it already did (D-008).
+        try:
+            saved = json.loads((resume_path / STATE_FILE).read_text(encoding="utf-8"))
+            ctx.epoch = int(saved.get("epoch", 0))
+            ctx.batch_in_epoch = int(saved.get("batch_in_epoch", 0))
+        except (OSError, ValueError, TypeError):
+            ctx.log(f"warning: {resume_path.name} has no mdt state file; "
+                    "resuming at epoch 0, so the data order will repeat")
+        ctx.log(f"resumed from {resume_path.name} at epoch {ctx.epoch}, batch {ctx.batch_in_epoch}")
 
     tele.start(step=ctx.step, resumed_from_step=ctx.resumed_from_step)
 
@@ -169,6 +189,13 @@ def main() -> int:
         path = ckpt_dir / f"{CHECKPOINT_PREFIX}{step}"
         path.mkdir(parents=True, exist_ok=True)
         recipe.save(ctx, path)
+        # Written last, on purpose: a checkpoint is only complete once the
+        # recipe's save has returned, and the reader requires this file.
+        (path / STATE_FILE).write_text(
+            json.dumps({"step": step, "epoch": ctx.epoch, "batch_in_epoch": ctx.batch_in_epoch,
+                        "written_at": time.time(), "recipe": spec}),
+            encoding="utf-8",
+        )
         tele.checkpoint(step=step, path=str(path))
         _prune(ckpt_dir, keep_last, protect={str(path)})
 
@@ -183,8 +210,16 @@ def main() -> int:
     try:
         while max_steps is None or ctx.step < max_steps:
             produced = 0
+            # Skip forward to where the checkpoint left off inside this epoch, so
+            # the resumed run continues the order instead of restarting it.
+            skip = ctx.batch_in_epoch
+            seen_in_epoch = 0
             t_batch = time.perf_counter()
             for batch in recipe.batches(ctx):
+                if seen_in_epoch < skip:
+                    seen_in_epoch += 1
+                    t_batch = time.perf_counter()
+                    continue
                 loader_wait = time.perf_counter() - t_batch
                 if max_steps is not None and ctx.step >= max_steps:
                     break
@@ -192,6 +227,8 @@ def main() -> int:
                 result = recipe.train_step(ctx, batch)
                 loss, extra = _normalize(result)
                 ctx.step += 1
+                seen_in_epoch += 1
+                ctx.batch_in_epoch = seen_in_epoch
                 produced += 1
                 tele.step(
                     step=ctx.step,
@@ -208,6 +245,8 @@ def main() -> int:
                 if eval_every and ctx.step % eval_every == 0:
                     run_eval(ctx.step)
                 t_batch = time.perf_counter()
+            ctx.batch_in_epoch = 0
+            skip = 0
             if produced == 0:
                 empty_epochs += 1
                 if empty_epochs >= MAX_EMPTY_EPOCHS:

@@ -16,8 +16,8 @@ and leaving a receipt and a dashboard for what actually happened.
 
 The gate was built in a day and tested the same day on a live Hugging Face
 `Trainer`, a rented T4, a rented A10G, and a 410m-parameter reproduction. Every
-one of those found something, and **seven of the first ten ledger entries are
-against this tool**:
+one of those found something, and **fourteen of the first seventeen ledger
+entries are against this tool**:
 
 - an absurd learning rate did not produce NaN; it saturated the weights and the loss read exactly 0.0000, which the gate cleared ([D-001](FINDINGS.md#d-001), [O-001](FINDINGS.md#o-001))
 - YAML read `1.0e9` as a string and a check crashed instead of judging ([D-002](FINDINGS.md#d-002))
@@ -26,15 +26,21 @@ against this tool**:
 - a loss that exploded 250x while staying finite only earned the soft "did not improve" WARN ([D-006](FINDINGS.md#d-006))
 - pythia at lr 5e-4, full fine-tune: 160m saturates to 0.0 on an A10G, 410m diverges to 2,211 on CPU with held-out loss 12,076 ([O-002](FINDINGS.md#o-002))
 - the first receipt `mdt run` ever wrote failed its own `mdt verify` as TAMPERED: a field was added to the body after the digest was taken ([D-007](FINDINGS.md#d-007))
+- a resumed run re-trained on batches it had already done: 20 steps covered 12 distinct batches, and nothing reported it ([D-008](FINDINGS.md#d-008))
+- a checkpoint killed halfway through was treated as resumable, because "not empty" was standing in for "complete" ([D-009](FINDINGS.md#d-009))
+- `mdt run` still has no stall timeout: a hung recipe is polled forever ([D-010](FINDINGS.md#d-010), open)
+- the gate printed `effective batch = 32` for a job that trained at 8, because `grad_accum` was read by a check and by nothing else ([D-011](FINDINGS.md#d-011))
+- every restart row in every receipt recorded where the attempt ended in the field for where it started ([D-012](FINDINGS.md#d-012))
+- a resumed run drew a loss curve that folded back on itself, and a run with a custom checkpoint directory failed its own checkpoint check ([D-013](FINDINGS.md#d-013), [D-014](FINDINGS.md#d-014))
 
 Each is one entry in **[FINDINGS.md](FINDINGS.md)** with the record and the
 command that reproduces it.
 
 | series | count | what it records |
 |---|--:|---|
-| **D** | 7 | defects in moons-dont-talk itself |
+| **D** | 14 | defects in moons-dont-talk itself (one open) |
 | **O** | 2 | observations about real training runs |
-| **N** | 1 | negative results, recorded rather than dropped |
+| **N** | 2 | negative results and proposed checks, recorded rather than dropped |
 
 Every D entry is the same shape: a check passing on something it had not
 verified. That is the failure class the whole tool exists to catch, and the

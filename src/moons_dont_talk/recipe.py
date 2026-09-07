@@ -68,8 +68,10 @@ class Ctx:
 
     step: int = 0
     epoch: int = 0
+    batch_in_epoch: int = 0  # how far into this epoch's batches() the run is
     max_steps: Optional[int] = None
-    group: int = 1
+    group: int = 1          # per_device_batch_size: how many examples in one batch
+    grad_accum: int = 1     # how many batches to accumulate before stepping the optimizer
     seed: int = 0
     out_dir: Path = field(default_factory=Path)
     checkpoint_dir: Optional[Path] = None
@@ -109,7 +111,18 @@ class Recipe:
         Return the loss as a float, or a dict to report more:
             {"loss": 0.31, "mem_peak_mb": 21800, "lr": 2e-4}
         Anything else in the dict is carried into the telemetry and the
-        dashboard untouched."""
+        dashboard untouched.
+
+        **Gradient accumulation is yours, and there is a trap in it.** mdt
+        hands you `ctx.grad_accum` and counts one step per call; it does not
+        accumulate for you, because doing that correctly needs the token count
+        of the whole accumulation window and only your code knows how to get
+        it. The trap: dividing each microbatch loss by `grad_accum` is NOT
+        equivalent to a larger batch when sequences have different lengths,
+        because a mean-reduced loss already divided by that microbatch's own
+        token count. This shipped in every major trainer until October 2024
+        (huggingface/transformers#34191 and #34198). Sum-reduce, and divide
+        once by the token count of the whole window."""
         raise NotImplementedError("a recipe must implement train_step()")
 
     def save(self, ctx: Ctx, path: Path) -> None:

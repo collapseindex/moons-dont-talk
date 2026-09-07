@@ -26,7 +26,8 @@ def run_config_checks(cfg: JobConfig) -> list[Finding]:
             Finding(
                 "config-effective-batch",
                 FAIL if bad else PASS,
-                f"effective batch = {t.per_device_batch_size} x {t.grad_accum} accum x {t.num_devices} devices = {eff}",
+                f"effective batch = {t.per_device_batch_size} x {t.grad_accum} accum x {t.num_devices} devices = {eff}"
+                + ("; accumulation is the recipe's to honour, mdt only passes it as ctx.grad_accum" if t.grad_accum > 1 else ""),
                 PHASE_PLAN,
                 {"effective_batch": eff},
             )

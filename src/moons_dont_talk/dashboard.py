@@ -151,8 +151,9 @@ def render(cfg: "JobConfig", result: "RunResult", live: bool = False) -> str:
         _stat("Attempts", str(len(result.attempts)),
               f"{len(result.attempts) - 1} restart(s)" if len(result.attempts) > 1 else "no restarts"),
     ]
-    if result.losses:
-        first, last = result.losses[0][1], result.losses[-1][1]
+    curve = result.curve() if hasattr(result, "curve") else sorted(dict(result.losses).items())
+    if curve:
+        first, last = curve[0][1], curve[-1][1]
         stats.append(_stat("Loss", f"{last:.4f}", f"from {first:.4f}"))
 
     bar = ""
@@ -301,7 +302,7 @@ footer {{ margin-top:40px; padding-top:14px; border-top:1px solid var(--rule);
 <h2>Loss</h2>
 <p class="lede">Falling loss means the optimizer is working. It does not mean the model
 learned the thing you wanted. Score it on held-out data before you believe it.</p>
-<div class="panel">{_chart(result.losses)}</div>
+<div class="panel">{_chart(curve)}</div>
 
 {attempts_html}
 

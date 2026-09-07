@@ -52,6 +52,31 @@ class CrashOnce(Counter):
         return super().train_step(ctx, batch)
 
 
+class Recorder(Counter):
+    """Writes down every (epoch, batch) it trains on and dies once at
+    `crash_at`. The ordering test reads the file back: a resumed run must not
+    re-walk an order it already trained on (D-008)."""
+
+    def setup(self, ctx: Ctx) -> None:
+        super().setup(ctx)
+        self.log = Path(ctx.get("log", "seen.jsonl"))
+        self.crash_at = int(ctx.get("crash_at", 0))
+        self.marker = Path(ctx.get("marker", "crashed.marker"))
+
+    def batches(self, ctx: Ctx):
+        for i in range(self.per_epoch):
+            yield (ctx.epoch, i)
+
+    def train_step(self, ctx: Ctx, batch) -> float:
+        with self.log.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"step": ctx.step + 1, "epoch": batch[0], "batch": batch[1]}) + "\n")
+        if self.crash_at and ctx.step + 1 == self.crash_at and not self.marker.exists():
+            self.marker.write_text("x", encoding="utf-8")
+            os._exit(9)
+        self.value *= 0.97
+        return self.value
+
+
 class AlwaysCrashes(Counter):
     """Never gets past its first step. The run should give up after the
     configured number of restarts rather than looping forever."""

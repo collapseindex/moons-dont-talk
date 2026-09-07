@@ -94,6 +94,101 @@ def test_a_killed_process_resumes_from_its_checkpoint(workspace):
     assert st["run-restarts"] == WARN  # it finished, but the restart is on the record
 
 
+def test_a_resumed_run_continues_the_order_instead_of_repeating_it(workspace):
+    """D-008. Before the fix, a resume restarted at epoch 0 and re-shuffled on
+    seed + 0, so the run re-trained on the exact batches it had already done:
+    20 steps covered 12 distinct batches instead of 20."""
+    log = workspace / "seen.jsonl"
+    cfg = load_config(write_config(
+        workspace,
+        "recipes_for_tests:Recorder",
+        checkpoint_every=5,
+        params={"log": str(log), "crash_at": 12, "marker": str(workspace / "m.marker"),
+                "batches_per_epoch": 10},
+    ))
+    result = run_training(cfg, with_gate=False, on_line=lambda _: None)
+
+    assert len(result.attempts) == 2, "the recipe was supposed to crash once"
+    rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()]
+    # Work done after the last checkpoint and before the crash is legitimately
+    # redone, so compare by step number: each step must train on one thing.
+    by_step = {}
+    for r in rows:
+        by_step.setdefault(r["step"], set()).add((r["epoch"], r["batch"]))
+    for step, pairs in by_step.items():
+        assert len(pairs) == 1, f"step {step} trained on more than one batch: {pairs}"
+    assert len({p for pairs in by_step.values() for p in pairs}) == 20, (
+        "20 steps should cover 20 distinct batches"
+    )
+
+
+def test_a_half_written_checkpoint_is_not_resumable(workspace):
+    """D-009. A directory left behind by a process killed mid-save has files in
+    it. Completeness is the state file, which is written after the recipe's
+    save returns, not the fact that the directory is not empty."""
+    from moons_dont_talk.run import incomplete_checkpoints
+
+    cfg = load_config(write_config(workspace, "recipes_for_tests:Counter", checkpoint_every=5))
+    result = run_training(cfg, with_gate=False, on_line=lambda _: None)
+    ckpt_dir = Path(cfg.output_dir) / "mdt" / "run" / "ckpt"
+
+    partial = ckpt_dir / "step-999"
+    partial.mkdir()
+    (partial / "state.json").write_text('{"value": 0.5', encoding="utf-8")  # truncated
+
+    found = latest_checkpoint_dir(ckpt_dir)
+    assert found is not None and found[0] == 20, f"picked {found}, should ignore the partial one"
+    assert partial in incomplete_checkpoints(ckpt_dir)
+    assert result.steps_done == 20
+
+
+def test_an_attempt_records_where_it_started_not_where_it_ended(workspace):
+    """D-012. resumed_from_step is the step the attempt began at."""
+    cfg = load_config(write_config(
+        workspace,
+        "recipes_for_tests:CrashOnce",
+        checkpoint_every=5,
+        params={"crash_at": 12, "marker": str(workspace / "m.marker")},
+    ))
+    result = run_training(cfg, with_gate=False, on_line=lambda _: None)
+
+    assert len(result.attempts) == 2
+    first, second = result.attempts
+    assert first.resumed_from_step is None, "the first attempt started fresh"
+    assert second.resumed_from_step == 10, (
+        f"resumed from the step-10 checkpoint, recorded {second.resumed_from_step}"
+    )
+    assert second.steps_done == 20
+
+
+def test_the_loss_curve_has_one_point_per_step(workspace):
+    """D-013. A resume replays steps; the curve must not fold back on itself."""
+    cfg = load_config(write_config(
+        workspace,
+        "recipes_for_tests:CrashOnce",
+        checkpoint_every=5,
+        params={"crash_at": 12, "marker": str(workspace / "m2.marker")},
+    ))
+    result = run_training(cfg, with_gate=False, on_line=lambda _: None)
+
+    steps = [s for s, _ in result.curve()]
+    assert steps == sorted(steps), "the curve must run left to right"
+    assert len(steps) == len(set(steps)), "one point per step"
+    assert len(result.losses) > len(steps), "the raw list should hold the replayed duplicates"
+
+
+def test_a_custom_checkpoint_dir_still_passes_its_own_check(workspace):
+    """D-014. The check read a re-derived path, so run.checkpoint_dir always failed."""
+    cfg = load_config(write_config(
+        workspace, "recipes_for_tests:Counter", checkpoint_every=5,
+        run={"checkpoint_dir": str(workspace / "my_ckpts")},
+    ))
+    result = run_training(cfg, with_gate=False, on_line=lambda _: None)
+
+    assert (workspace / "my_ckpts").exists()
+    assert statuses(result)["run-checkpoint-final"] == PASS
+
+
 def test_a_recipe_that_always_crashes_gives_up_and_says_so(workspace):
     cfg = load_config(write_config(workspace, "recipes_for_tests:AlwaysCrashes", max_restarts=1))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
