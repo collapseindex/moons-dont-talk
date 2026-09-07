@@ -1,5 +1,21 @@
 # Changelog
 
+### v0.8.0 (2026-09-07)
+
+- **Models**: a tracker for everything trained in a directory, built by scanning
+  receipts rather than by keeping a second record. Shows what ran, when, for how
+  many steps, at what cost, with what final loss and reported metrics, whether
+  the run passed its own checks, and whether the checkpoints are still on disk.
+  Each row opens a detail page with the config, the fingerprints and every check.
+- Receipts now carry a **metric summary**: final, lowest and highest for every
+  series the trainer reported, with the step each occurred at. No "best" field,
+  because whether high or low is better depends on the metric and mdt does not
+  know which it has.
+- `registry.py` reads receipts back into `Model` records. Bounded on depth and
+  count, so a working directory with a large dataset in it does not turn the
+  page into a disk walk. A gate receipt is not a model: it proves a job can
+  start, it has not trained anything.
+
 ### v0.7.0 (2026-09-07)
 
 The five stages filled in.

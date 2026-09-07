@@ -55,6 +55,10 @@ STAGES = [
     ("after", "After", "the receipt, the dashboard, the checkpoints"),
 ]
 
+#: Not a stage. The five above are one job start to finish; this is every job
+#: you have run here, which is a different question and belongs off the path.
+SIDE_PAGES = [("models", "Models", "everything you have trained here")]
+
 
 # ---------------------------------------------------------------- state
 @dataclass
@@ -409,6 +413,12 @@ def layout(active: str, body: str, session: Optional[Session]) -> str:
             f'<span class="lbl"><b>{html.escape(title)}</b>'
             f'<em>{html.escape(blurb)}</em></span></a>'
         )
+    side = "".join(
+        f'<a class="step side{" active" if slug == active else ""}" href="/{slug}">'
+        f'<span class="num">&#9673;</span><span class="lbl"><b>{html.escape(title)}</b>'
+        f"<em>{html.escape(blurb)}</em></span></a>"
+        for slug, title, blurb in SIDE_PAGES
+    )
     where = session.work_dir if session else Path(".")
     return f"""<!doctype html>
 <html lang="en"><head>
@@ -438,6 +448,9 @@ aside .brand em {{ display:block; font-style:normal; font-size:11px; color:var(-
 .step .lbl b {{ font-size:14px; font-weight:600; display:block; }}
 .step .lbl em {{ font-style:normal; font-size:11.5px; color:var(--ink3); line-height:1.35;
                 display:block; margin-top:1px; }}
+.sep {{ height:1px; background:var(--rule); margin:12px 10px; position:relative; z-index:1; }}
+.step.side .num {{ background:transparent; color:var(--ink3); font-size:9px; }}
+.step.side.active .num {{ color:var(--accent); }}
 aside .foot {{ position:absolute; bottom:14px; left:20px; right:14px; font-size:11px;
               color:var(--ink3); z-index:1; }}
 main {{ flex:1; padding:30px 34px 70px; max-width:1000px; }}
@@ -484,6 +497,16 @@ td.mono, .mono {{ font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospa
    background-image:linear-gradient(90deg,transparent 0 6px,rgba(255,255,255,.22) 6px 8px);
    background-size:8px 100%; animation:crawl 1.1s linear infinite; }}
 @keyframes crawl {{ to {{ background-position:8px 0; }} }}
+table.models td {{ vertical-align:middle; }}
+tr.click {{ cursor:pointer; }}
+tr.click:hover td {{ background:var(--accent-soft); }}
+td.num {{ text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }}
+.moon-xs {{ width:34px; height:34px; }}
+.moon-xs .px-void, .moon-xs .crisp {{ shape-rendering:crispEdges; }}
+.moon-xs .px-dark {{ fill:var(--moon-dark); }}
+.moon-xs .px-lit {{ fill:var(--moon-lit); }}
+.moon-xs .bloom {{ opacity:.8; }}
+.moon-xs .bloom .px-lit {{ fill:var(--moon-bloom); }}
 table.kv td {{ white-space:normal; }}
 table.kv td.k {{ color:var(--ink3); width:190px; font-size:12px; text-transform:uppercase;
                 letter-spacing:.04em; }}
@@ -511,6 +534,8 @@ pre {{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; white-
   <div class="brand">{moon_svg(0.62, True, "moon-sm")}
     <div><b>moons-dont-talk</b><em>v{__version__} · {html.escape(str(where))}</em></div></div>
   {"".join(nav)}
+  <div class="sep"></div>
+  {side}
   <div class="foot">Serving on {HOST} only. Nothing is uploaded anywhere.</div>
 </aside>
 <main>{body}</main>
@@ -1036,6 +1061,175 @@ async function verify() {{
     return layout("after", f"<h1>5 · After</h1>{inner}", s)
 
 
+def _fmt(v: Any, digits: int = 4) -> str:
+    if v is None:
+        return "—"
+    if isinstance(v, float):
+        return f"{v:.{digits}g}"
+    return str(v)
+
+
+def page_models(s: Session) -> str:
+    """Everything trained in this directory, read back off the receipts."""
+    from .registry import metric_names, scan
+
+    models = scan(s.work_dir)
+    if not models:
+        body = """<h1>Models</h1>
+<p class="lede">Nothing here yet. Every finished run writes a receipt, and this page reads
+them back, so a model appears here the moment stage 4 finishes one.</p>
+<div class="panel note">Looked under <span class="mono">{where}</span> and found no run
+receipts. A gate on its own does not count as a model; it has not trained anything.</div>""".format(
+            where=html.escape(str(s.work_dir)))
+        return layout("models", body, s)
+
+    cols = metric_names(models)[:3]
+    head = "".join(f"<th>{html.escape(c)}</th>" for c in cols)
+
+    rows = []
+    for m in models:
+        mcells = ""
+        for c in cols:
+            info = m.metrics.get(c)
+            mcells += (f'<td class="num" title="lowest {_fmt(info["min"])} at step {info["min_step"]}, '
+                       f'highest {_fmt(info["max"])} at step {info["max_step"]}">'
+                       f'{_fmt(info["final"])}</td>') if info else "<td>—</td>"
+        status = ("PASS" if m.verdict == "PASS" else "WARN" if m.verdict == "WARN" else "FAIL")
+        steps = (f'{m.steps:,}' if m.steps is not None else "—")
+        if m.target_steps:
+            steps += f' <span class="note">/ {m.target_steps:,}</span>'
+        rows.append(
+            f'<tr onclick="location.href=\'/models/{html.escape(m.receipt_id)}\'" class="click">'
+            f'<td>{moon_svg(m.progress, False, "moon-xs")}</td>'
+            f'<td><b>{html.escape(m.label)}</b><br>'
+            f'<span class="note mono">{html.escape(m.receipt_id)}</span></td>'
+            f'<td>{html.escape(m.when[:16].replace("T", " "))}</td>'
+            f"<td>{steps}</td>"
+            f'<td class="num">{_fmt(m.last_loss)}</td>'
+            f"{mcells}"
+            f'<td class="num">{("$%.2f" % m.cost_usd) if m.cost_usd is not None else "—"}</td>'
+            f'<td class="num">{m.wall_s / 3600:.2f} h</td>'
+            f'<td class="st {status}"><span class="dot"></span>{html.escape(m.verdict)}</td>'
+            f'<td class="st {"PASS" if m.weights_exist else "NA"}">'
+            f'{("%d ckpt" % len(m.checkpoint_steps)) if m.weights_exist else "gone"}</td>'
+            f"</tr>"
+        )
+
+    total_cost = sum(m.cost_usd or 0 for m in models)
+    total_hours = sum(m.wall_s for m in models) / 3600
+    kept = sum(1 for m in models if m.weights_exist)
+    stats = (
+        f'<div><label>Runs</label><div class="big" style="font-size:24px">{len(models)}</div></div>'
+        f'<div><label>Weights still here</label><div class="big" style="font-size:24px">{kept}</div></div>'
+        f'<div><label>GPU time</label><div class="big" style="font-size:24px">{total_hours:.1f} h</div></div>'
+        f'<div><label>Spent</label><div class="big" style="font-size:24px">${total_cost:,.2f}</div></div>'
+    )
+
+    body = f"""<h1>Models</h1>
+<p class="lede">Everything trained in this directory, read back off the receipts. There is no
+separate database: a receipt already records the data, config, code and environment behind a
+run, so this cannot drift from what happened.</p>
+<dl class="stats">{stats}</dl>
+<div class="panel" style="margin-top:14px">
+<table class="models"><thead><tr>
+  <th></th><th>what</th><th>when</th><th>steps</th><th>final loss</th>{head}
+  <th>cost</th><th>time</th><th>verdict</th><th>weights</th>
+</tr></thead><tbody>{"".join(rows)}</tbody></table></div>
+<div class="panel note">
+  <p><b>These numbers describe runs, not quality.</b> Loss is not comparable across objectives,
+  and a metric a trainer reports about itself is a claim rather than a measurement. Ranking this
+  table by final loss will tell you which run went smoothest, not which model is best.</p>
+  <p><b>"weights: gone"</b> means the checkpoints were deleted after the run. The receipt still
+  describes what happened; there is just nothing left to serve.</p>
+</div>"""
+    return layout("models", body, s)
+
+
+def page_model(s: Session, receipt_id: str) -> str:
+    from .registry import scan
+
+    match = next((m for m in scan(s.work_dir) if m.receipt_id == receipt_id), None)
+    if match is None:
+        return layout("models", f"<h1>Not found</h1><div class='panel note'>No receipt "
+                                f"<span class='mono'>{html.escape(receipt_id)}</span> under "
+                                f"{html.escape(str(s.work_dir))}.</div>", s)
+
+    m = match
+    facts = {
+        "trainer": m.trainer or "not stated",
+        "model": m.model_name or "not stated",
+        "revision": m.model_revision or "not pinned",
+        "training data": m.data or "not stated",
+        "steps": (f"{m.steps:,} of {m.target_steps:,}" if m.target_steps else f"{m.steps:,}")
+                 if m.steps is not None else "unknown",
+        "wall time": f"{m.wall_s / 3600:.2f} h",
+        "cost": f"${m.cost_usd:,.2f}" if m.cost_usd is not None else "NOT ESTIMATED",
+        "restarts": m.restarts,
+        "stopped": m.stopped_reason or "ran to the end",
+        "engine": f"moons-dont-talk {m.engine_version}",
+        "receipt": m.receipt_id,
+    }
+    fact_rows = "".join(
+        f'<tr><td class="k">{html.escape(k)}</td><td>{html.escape(str(v))}</td></tr>'
+        for k, v in facts.items())
+
+    met_rows = "".join(
+        f'<tr><td class="mono">{html.escape(k)}</td><td class="num">{_fmt(i["final"])}</td>'
+        f'<td class="num">{_fmt(i["min"])}<span class="note"> @{i["min_step"]}</span></td>'
+        f'<td class="num">{_fmt(i["max"])}<span class="note"> @{i["max_step"]}</span></td>'
+        f'<td class="num">{i["n"]}</td></tr>'
+        for k, i in sorted(m.metrics.items()))
+    met = (f'<h2>What the trainer reported</h2><div class="panel"><table><thead><tr>'
+           f"<th>metric</th><th>final</th><th>lowest</th><th>highest</th><th>points</th>"
+           f"</tr></thead><tbody>{met_rows}</tbody></table>"
+           f'<p class="note">No "best" column, because whether high or low is better depends on '
+           f"what the number means and mdt does not know.</p></div>") if met_rows else ""
+
+    ck = ""
+    if m.weights_exist:
+        ck = (f'<h2>Weights</h2><div class="panel">'
+              f'<p>{len(m.checkpoint_steps)} checkpoint(s), {m.checkpoint_bytes / 1e6:.1f} MB, '
+              f'newest at step {max(m.checkpoint_steps):,}.</p>'
+              f'<p class="mono note">{html.escape(str(m.checkpoint_dir))}</p></div>')
+    else:
+        ck = ('<h2>Weights</h2><div class="panel note">Nothing on disk. The checkpoints were '
+              "deleted after the run, so this receipt describes a model you can no longer "
+              "serve.</div>")
+
+    fp = m.fingerprints or {}
+    code = (fp.get("code") or {})
+    fps = "".join(
+        f'<tr><td class="k">{html.escape(k)}</td><td class="mono">{html.escape(str(v)[:88])}</td></tr>'
+        for k, v in [
+            ("config", fp.get("config_sha256", "")),
+            ("code", code.get("git_head") or code.get("script_sha256") or "not recorded"),
+            ("data", ", ".join(sorted((fp.get("data") or {}).keys())) or "not recorded"),
+        ] if v)
+
+    checks = "".join(
+        f'<tr><td class="st {c.get("status")}"><span class="dot"></span>{c.get("status")}</td>'
+        f'<td class="mono">{html.escape(str(c.get("check_id")))}</td>'
+        f'<td>{html.escape(str(c.get("detail")))}</td></tr>'
+        for c in m.checks)
+
+    body = f"""<h1>{html.escape(m.label)}</h1>
+<p class="lede">One run, as its receipt describes it.
+<a href="/models">back to all models</a></p>
+<div class="hero">{stars(4, 22)}{moon_svg(m.progress, False)}
+  <div><div class="big">{(m.steps or 0):,}{f' / {m.target_steps:,}' if m.target_steps else ''}
+  <span style="font-size:14px;color:var(--ink3)">steps</span></div>
+  <p class="note"><b class="{m.verdict}">{html.escape(m.verdict)}</b> ·
+  {m.failures} failed, {m.warnings} warned · {html.escape(str(facts["cost"]))}</p></div></div>
+<h2>What it was</h2><div class="panel"><table class="kv"><tbody>{fact_rows}</tbody></table></div>
+{met}
+{ck}
+<h2>What it is bound to</h2><div class="panel"><table class="kv"><tbody>{fps}</tbody></table>
+<p class="note">Verify from stage 5 while a run is loaded, or
+<span class="mono">mdt verify {html.escape(str(m.path))}</span>.</p></div>
+<h2>Every check</h2><div class="panel"><table><tbody>{checks}</tbody></table></div>"""
+    return layout("models", body, s)
+
+
 # ---------------------------------------------------------------- config writing
 def build_config(body: dict[str, Any], work_dir: Path) -> dict[str, Any]:
     def num(x, default=None):
@@ -1173,9 +1367,11 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         pages = {"/dataset": page_dataset, "/setup": page_setup, "/preflight": page_preflight,
-                 "/training": page_training, "/after": page_after}
+                 "/training": page_training, "/after": page_after, "/models": page_models}
         if path in pages:
             return self.html(pages[path](s))
+        if path.startswith("/models/"):
+            return self.html(page_model(s, path[len("/models/"):]))
         if path == "/assets/base.css":
             # Served once and cached, rather than inlined into every page. The
             # standalone dashboard has no choice but to embed it; an app does,

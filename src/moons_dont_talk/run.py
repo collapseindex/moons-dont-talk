@@ -137,6 +137,29 @@ class RunResult:
             by_step[step] = loss
         return sorted(by_step.items())
 
+    def metric_summary(self) -> dict[str, dict[str, Any]]:
+        """Final, lowest and highest for every series the trainer reported.
+
+        No "best". Whether high or low is better depends on what the number
+        means, and mdt does not know: accuracy and perplexity are both just
+        floats here. Recording all three lets a reader decide, and refuses to
+        make a claim the tool cannot support."""
+        out: dict[str, dict[str, Any]] = {}
+        for key, points in self.metrics.items():
+            series = sorted(dict(points).items())
+            if not series:
+                continue
+            values = [v for _, v in series]
+            lo = min(range(len(values)), key=values.__getitem__)
+            hi = max(range(len(values)), key=values.__getitem__)
+            out[key] = {
+                "final": values[-1], "final_step": series[-1][0],
+                "min": values[lo], "min_step": series[lo][0],
+                "max": values[hi], "max_step": series[hi][0],
+                "n": len(values),
+            }
+        return out
+
     def summary(self) -> dict[str, Any]:
         curve = self.curve()
         first = curve[0][1] if curve else None
@@ -153,6 +176,7 @@ class RunResult:
             "hung_reason": self.hung_reason,
             "checkpoints": sorted(set(self.checkpoints)),
             "metrics": sorted(self.metrics),
+            "metric_summary": self.metric_summary(),
             "telemetry": self.telemetry_path,
         }
 

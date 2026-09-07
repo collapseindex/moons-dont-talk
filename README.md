@@ -154,6 +154,19 @@ Five stages in a sidebar, in the order the work happens:
 | 4 | **Training** | the run, live: the moon, the loss curve, gradient norm, the checkpoints as they land, and a stop button |
 | 5 | **After** | what it cost, the checkpoints on disk, every check, and a button that re-derives the receipt |
 
+Below those five, off the path, sits **Models**: everything you have trained in
+this directory, read back off the receipts. There is no separate database,
+because a receipt already records the data, config, code and environment behind
+a run, so the list cannot drift from what happened. Each row links to what that
+run was, what the trainer reported, whether the weights are still on disk, and
+every check it passed or failed.
+
+The page says plainly what it is not: these numbers describe runs, not quality.
+Loss is not comparable across objectives, and a metric a trainer reports about
+itself is a claim rather than a measurement. Metrics are carried as final,
+lowest and highest with no "best" column, because whether high or low is better
+depends on what the number means and mdt does not know.
+
 Trainers in the sidebar's directory are found by **reading the files, never
 importing them**. Listing what is in a directory should not run what is in it,
 which is the same refusal dinostomp makes with `--trust-code`. Subclass chains
