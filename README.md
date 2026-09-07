@@ -137,6 +137,38 @@ Any trainer that speaks the protocol works with `mdt run` too; the trainer is
 the shortcut, not the requirement. Keep using `train.command` and the
 Hugging Face adapter if you already have a trainer.
 
+## The app
+
+```bash
+mdt ui                      # http://127.0.0.1:8765
+mdt ui --dir ./myjob --port 9000
+```
+
+Five stages in a sidebar, in the order the work happens:
+
+| | stage | what it does |
+|---|---|---|
+| 1 | **Dataset** | point at a JSONL, NDJSON, CSV or TSV file; see the rows, the columns and the cheap checks |
+| 2 | **Setup** | the trainer, the model, the numbers and the budget; writes `mdt.yaml` |
+| 3 | **Preflight** | the gate, before anything expensive starts |
+| 4 | **Training** | the run, live, with the moon |
+| 5 | **After** | the receipt, the dashboard, what to do next |
+
+**What the server promises**, stated precisely because "no network calls" was
+the old wording and an app cannot keep it:
+
+- it binds to `127.0.0.1` and nothing else,
+- it makes no outbound request unless you ask it to fetch a public dataset,
+- it depends on nothing beyond PyYAML, and
+- **nothing is uploaded**: a dataset is a path on your machine, read in place.
+
+A test asserts that every page contains no `http://`, no `https://` and no
+reference to a CDN, because that promise is the kind that breaks quietly.
+
+Stage 2 writes a plain `mdt.yaml`, so the app and the command line are the same
+tool. Anything you can do in the browser you can do by editing the file, and
+`mdt gate` and `mdt run` behave identically either way.
+
 ## The dashboard
 
 ```bash
@@ -277,6 +309,7 @@ the verdict no longer applies. Re-run the gate.
 | `mdt canary` | alias for `gate`; the canary is the gate | same |
 | `mdt run` | gate, then run the whole thing: resume on crash, stop on budget, dashboard, receipt | 0 finished, 1 did not |
 | `mdt dash <receipt>` | rebuild the HTML dashboard from a receipt | 0; 2 if the receipt is unreadable |
+| `mdt ui` | the five stages in a browser, on 127.0.0.1 | 0 |
 | `mdt verify <receipt>` | re-check a receipt against current data, config, code, environment | 0 VALID, 1 STALE, 2 INVALID or TAMPERED |
 
 All take `-c/--config` and `--json`. `gate` also takes `--no-canary` and

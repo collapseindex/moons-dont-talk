@@ -1,5 +1,21 @@
 # Changelog
 
+### v0.5.0 (2026-09-07)
+
+The five stages, in a browser.
+
+- **`mdt ui`**: dataset, setup, preflight, training, after, in a sidebar. Reads
+  a dataset in place and previews it, writes `mdt.yaml`, runs the gate, launches
+  and watches a run, and shows the receipt. Standard library only; binds to
+  `127.0.0.1`; nothing is uploaded.
+- The promise is restated honestly: the tool made **no network calls**, and the
+  app makes **no outbound network calls**, binding to localhost so a browser can
+  reach it. A test asserts no page references an external URL.
+- `theme.py` holds the palette, the typeface and the moon, so the dashboard and
+  the app cannot drift apart. The dashboard now reads its tokens from there.
+- Nine tests drive a real server over HTTP, including a full walk from picking a
+  file to a finished run.
+
 ### v0.4.0 (2026-09-07)
 
 - **`Trainer` replaces `Recipe`.** Every other tool in the ecosystem uses

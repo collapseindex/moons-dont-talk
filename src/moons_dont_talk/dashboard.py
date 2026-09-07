@@ -20,11 +20,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from .findings import FAIL, NA, PASS, UNAVAILABLE, WARN, coverage, verdict
 
-try:
-    from ._font import font_css
-except ImportError:                      # a checkout without the generated font still renders
-    def font_css() -> str:
-        return ""
+from .theme import FONT_STACK, TOKENS, font_css
 
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -400,35 +396,10 @@ def render(cfg: "JobConfig", result: "RunResult", live: bool = False) -> str:
 <title>{html.escape(name)} · mdt run</title>
 <style>
 {font_css()}
-:root {{
-  --bg:#fbfaf8; --panel:#ffffff; --ink:#1b1a18; --ink2:#57534e; --ink3:#8a837c;
-  --rule:#e7e3dd; --accent:#2f6f6a; --accent-soft:#2f6f6a1f; --track:#e7e3dd;
-  --pass:#2f6f4f; --warn:#9a6b12; --fail:#a33a2a; --na:#8a837c;
-  --sky:#eef1f4; --star:#8fa3b8; --moon-lit:#3f7f88; --moon-dark:#cfd8de;
-  --moon-glow:#3f7f8833; --moon-bloom:#5fb0b8;
-}}
-@media (prefers-color-scheme: dark) {{
-  :root:not([data-theme="light"]) {{
-    --bg:#14161a; --panel:#1b1e24; --ink:#eceae6; --ink2:#b3aea7; --ink3:#8a847c;
-    --rule:#2b2f37; --accent:#6fd3c6; --accent-soft:#6fd3c626;
-    --pass:#67c28c; --warn:#e0b155; --fail:#f08a75; --na:#8a847c;
-    --track:#2b2f37; --sky:#0d1017; --star:#cfe6ff;
-    --moon-lit:#dfeaf5; --moon-dark:#1c2129; --moon-glow:#9fd8ff4d;
-    --moon-bloom:#8fd0ff;
-  }}
-}}
-:root[data-theme="dark"] {{
-  --bg:#14161a; --panel:#1b1e24; --ink:#eceae6; --ink2:#b3aea7; --ink3:#8a847c;
-  --rule:#2b2f37; --accent:#6fd3c6; --accent-soft:#6fd3c626;
-  --pass:#67c28c; --warn:#e0b155; --fail:#f08a75; --na:#8a847c;
-  --track:#2b2f37; --sky:#0d1017; --star:#cfe6ff;
-  --moon-lit:#dfeaf5; --moon-dark:#1c2129; --moon-glow:#9fd8ff4d;
-    --moon-bloom:#8fd0ff;
-}}
-* {{ box-sizing:border-box; }}
+{TOKENS}* {{ box-sizing:border-box; }}
 body {{
   margin:0; background:var(--bg); color:var(--ink);
-  font:15px/1.6 Fredoka,ui-rounded,ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  font:15px/1.6 {FONT_STACK};
 }}
 .wrap {{ max-width:1000px; margin:0 auto; padding:32px 20px 64px; }}
 h1 {{ font-size:23px; font-weight:600; margin:0 0 2px; letter-spacing:0; display:flex;

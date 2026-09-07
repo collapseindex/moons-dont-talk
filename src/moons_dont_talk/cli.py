@@ -79,6 +79,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     return EXIT_FAIL if any(f.status == FAIL for f in result.findings) else EXIT_OK
 
 
+def cmd_ui(args: argparse.Namespace) -> int:
+    from .ui import DEFAULT_PORT, serve
+
+    serve(Path(args.dir or "."), port=args.port or DEFAULT_PORT, open_browser=not args.no_open)
+    return EXIT_OK
+
+
 def cmd_dash(args: argparse.Namespace) -> int:
     from .dashboard import dashboard_from_receipt
 
@@ -137,6 +144,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-gate", action="store_true", help="launch without the static checks")
     p.add_argument("--no-dashboard", action="store_true", help="do not write the HTML dashboard")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("ui", help="the five stages in a browser: dataset, setup, preflight, training, after")
+    p.add_argument("-d", "--dir", help="working directory holding mdt.yaml (default: here)")
+    p.add_argument("--port", type=int, help=f"port on 127.0.0.1 (default: 8765)")
+    p.add_argument("--no-open", action="store_true", help="do not open a browser")
+    p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("dash", help="rebuild the HTML dashboard from a receipt")
     p.add_argument("receipt", help="path to a receipt JSON written by run or gate")
