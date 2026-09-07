@@ -1,7 +1,7 @@
 """The supervised run, end to end, in a subprocess, on CPU, in seconds.
 
 Every test here drives `mdt run` the way a user does: a config on disk, a
-recipe imported by name into a fresh process, telemetry read back from the
+trainer imported by name into a fresh process, telemetry read back from the
 file rather than from anything the loop remembers.
 """
 
@@ -21,11 +21,11 @@ from moons_dont_talk.run import latest_checkpoint_dir, run_training
 TESTS_DIR = Path(__file__).resolve().parent
 
 
-def write_config(root: Path, recipe: str, **over) -> Path:
+def write_config(root: Path, trainer: str, **over) -> Path:
     cfg = {
         "version": 1,
         "train": {
-            "recipe": recipe,
+            "trainer": trainer,
             "max_steps": over.pop("max_steps", 20),
             "per_device_batch_size": 1,
             "checkpoint_every": over.pop("checkpoint_every", 5),
@@ -46,11 +46,11 @@ def write_config(root: Path, recipe: str, **over) -> Path:
 
 @pytest.fixture()
 def workspace(tmp_path, monkeypatch):
-    """A config directory that can import the test recipes, since the runner
+    """A config directory that can import the test trainers, since the runner
     puts the config's directory on the child's path."""
     monkeypatch.setenv("PYTHONPATH", str(TESTS_DIR) + ";" + str(TESTS_DIR / ".."))
-    (tmp_path / "recipes_for_tests.py").write_text(
-        (TESTS_DIR / "recipes_for_tests.py").read_text(encoding="utf-8"), encoding="utf-8"
+    (tmp_path / "trainers_for_tests.py").write_text(
+        (TESTS_DIR / "trainers_for_tests.py").read_text(encoding="utf-8"), encoding="utf-8"
     )
     return tmp_path
 
@@ -60,7 +60,7 @@ def statuses(result):
 
 
 def test_run_completes_and_writes_a_receipt(workspace):
-    cfg = load_config(write_config(workspace, "recipes_for_tests:Counter"))
+    cfg = load_config(write_config(workspace, "trainers_for_tests:Counter"))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
 
     assert result.steps_done == 20
@@ -77,16 +77,16 @@ def test_run_completes_and_writes_a_receipt(workspace):
 
 
 def test_a_killed_process_resumes_from_its_checkpoint(workspace):
-    """The point of checkpoints. The recipe is killed with os._exit at step 12,
+    """The point of checkpoints. The trainer is killed with os._exit at step 12,
     which leaves no exception to catch, and the run has to finish anyway."""
     cfg = load_config(write_config(
         workspace,
-        "recipes_for_tests:CrashOnce",
+        "trainers_for_tests:CrashOnce",
         params={"crash_at": 12, "marker": str(workspace / "crashed.marker")},
     ))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
 
-    assert (workspace / "crashed.marker").exists(), "the recipe never crashed; the test proves nothing"
+    assert (workspace / "crashed.marker").exists(), "the trainer never crashed; the test proves nothing"
     assert len(result.attempts) == 2
     assert result.attempts[0].exit_code != 0
     assert result.steps_done == 20
@@ -102,14 +102,14 @@ def test_a_resumed_run_continues_the_order_instead_of_repeating_it(workspace):
     log = workspace / "seen.jsonl"
     cfg = load_config(write_config(
         workspace,
-        "recipes_for_tests:Recorder",
+        "trainers_for_tests:Recorder",
         checkpoint_every=5,
         params={"log": str(log), "crash_at": 12, "marker": str(workspace / "m.marker"),
                 "batches_per_epoch": 10},
     ))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
 
-    assert len(result.attempts) == 2, "the recipe was supposed to crash once"
+    assert len(result.attempts) == 2, "the trainer was supposed to crash once"
     rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()]
     # Work done after the last checkpoint and before the crash is legitimately
     # redone, so compare by step number: each step must train on one thing.
@@ -125,11 +125,11 @@ def test_a_resumed_run_continues_the_order_instead_of_repeating_it(workspace):
 
 def test_a_half_written_checkpoint_is_not_resumable(workspace):
     """D-009. A directory left behind by a process killed mid-save has files in
-    it. Completeness is the state file, which is written after the recipe's
+    it. Completeness is the state file, which is written after the trainer's
     save returns, not the fact that the directory is not empty."""
     from moons_dont_talk.run import incomplete_checkpoints
 
-    cfg = load_config(write_config(workspace, "recipes_for_tests:Counter", checkpoint_every=5))
+    cfg = load_config(write_config(workspace, "trainers_for_tests:Counter", checkpoint_every=5))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
     ckpt_dir = Path(cfg.output_dir) / "mdt" / "run" / "ckpt"
 
@@ -147,7 +147,7 @@ def test_an_attempt_records_where_it_started_not_where_it_ended(workspace):
     """D-012. resumed_from_step is the step the attempt began at."""
     cfg = load_config(write_config(
         workspace,
-        "recipes_for_tests:CrashOnce",
+        "trainers_for_tests:CrashOnce",
         checkpoint_every=5,
         params={"crash_at": 12, "marker": str(workspace / "m.marker")},
     ))
@@ -166,7 +166,7 @@ def test_the_loss_curve_has_one_point_per_step(workspace):
     """D-013. A resume replays steps; the curve must not fold back on itself."""
     cfg = load_config(write_config(
         workspace,
-        "recipes_for_tests:CrashOnce",
+        "trainers_for_tests:CrashOnce",
         checkpoint_every=5,
         params={"crash_at": 12, "marker": str(workspace / "m2.marker")},
     ))
@@ -181,7 +181,7 @@ def test_the_loss_curve_has_one_point_per_step(workspace):
 def test_a_custom_checkpoint_dir_still_passes_its_own_check(workspace):
     """D-014. The check read a re-derived path, so run.checkpoint_dir always failed."""
     cfg = load_config(write_config(
-        workspace, "recipes_for_tests:Counter", checkpoint_every=5,
+        workspace, "trainers_for_tests:Counter", checkpoint_every=5,
         run={"checkpoint_dir": str(workspace / "my_ckpts")},
     ))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
@@ -190,8 +190,8 @@ def test_a_custom_checkpoint_dir_still_passes_its_own_check(workspace):
     assert statuses(result)["run-checkpoint-final"] == PASS
 
 
-def test_a_recipe_that_always_crashes_gives_up_and_says_so(workspace):
-    cfg = load_config(write_config(workspace, "recipes_for_tests:AlwaysCrashes", max_restarts=1))
+def test_a_trainer_that_always_crashes_gives_up_and_says_so(workspace):
+    cfg = load_config(write_config(workspace, "trainers_for_tests:AlwaysCrashes", max_restarts=1))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
 
     st = statuses(result)
@@ -201,13 +201,13 @@ def test_a_recipe_that_always_crashes_gives_up_and_says_so(workspace):
     assert result.receipt["verdict"] == FAIL
 
 
-def test_a_hung_recipe_is_killed_instead_of_polled_forever(workspace):
-    """D-010. The recipe trains five quick steps and then sleeps for an hour.
+def test_a_hung_trainer_is_killed_instead_of_polled_forever(workspace):
+    """D-010. The trainer trains five quick steps and then sleeps for an hour.
     The threshold is learned from the run's own step time, so a stall is
     detected in seconds here and would take minutes on a slow job."""
     cfg = load_config(write_config(
         workspace,
-        "recipes_for_tests:Hangs",
+        "trainers_for_tests:Hangs",
         max_steps=50,
         max_restarts=0,
         params={"hang_after": 5, "step_sleep": 0.02, "batches_per_epoch": 50},
@@ -221,11 +221,11 @@ def test_a_hung_recipe_is_killed_instead_of_polled_forever(workspace):
     assert statuses(result)["run-completed"] == FAIL
 
 
-def test_a_recipe_that_never_starts_is_not_retried_forever(workspace):
+def test_a_trainer_that_never_starts_is_not_retried_forever(workspace):
     """A process that produced no steps at all is a broken job, not a glitch.
     Two of those in a row stops the run regardless of the restart budget."""
     cfg = load_config(write_config(
-        workspace, "recipes_for_tests:AlwaysCrashes", max_restarts=10,
+        workspace, "trainers_for_tests:AlwaysCrashes", max_restarts=10,
     ))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
 
@@ -236,7 +236,7 @@ def test_a_recipe_that_never_starts_is_not_retried_forever(workspace):
 
 
 def test_empty_batches_fail_rather_than_hang(workspace):
-    cfg = load_config(write_config(workspace, "recipes_for_tests:NoBatches", max_restarts=0))
+    cfg = load_config(write_config(workspace, "trainers_for_tests:NoBatches", max_restarts=0))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
 
     assert statuses(result)["run-completed"] == FAIL
@@ -244,7 +244,7 @@ def test_empty_batches_fail_rather_than_hang(workspace):
 
 
 def test_rerunning_a_finished_run_does_nothing_and_says_so(workspace):
-    path = write_config(workspace, "recipes_for_tests:Counter")
+    path = write_config(workspace, "trainers_for_tests:Counter")
     first = run_training(load_config(path), with_gate=False, on_line=lambda _: None)
     assert first.steps_done == 20
 
@@ -260,7 +260,7 @@ def test_cost_limit_stops_the_run(workspace):
     itself rather than report a projection nobody reads."""
     cfg = load_config(write_config(
         workspace,
-        "recipes_for_tests:Counter",
+        "trainers_for_tests:Counter",
         max_steps=100000,
         params={"batches_per_epoch": 100000},
         economics={"gpu_hourly_usd": 100000.0},
@@ -276,7 +276,7 @@ def test_cost_limit_stops_the_run(workspace):
 
 def test_keep_last_prunes_old_checkpoints(workspace):
     cfg = load_config(write_config(
-        workspace, "recipes_for_tests:Counter", max_steps=20, checkpoint_every=5, run={"keep_last": 2},
+        workspace, "trainers_for_tests:Counter", max_steps=20, checkpoint_every=5, run={"keep_last": 2},
     ))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
 
@@ -288,7 +288,7 @@ def test_keep_last_prunes_old_checkpoints(workspace):
 
 
 def test_dashboard_is_standalone_and_has_the_run_in_it(workspace):
-    cfg = load_config(write_config(workspace, "recipes_for_tests:Counter", eval_every=10))
+    cfg = load_config(write_config(workspace, "trainers_for_tests:Counter", eval_every=10))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
 
     html = Path(result.dashboard_path).read_text(encoding="utf-8")
@@ -304,7 +304,7 @@ def test_a_run_receipt_verifies_against_itself(workspace):
     """D-007: the first run receipt failed its own verify because `kind` was
     added to the body after the digest was taken. A receipt that is born
     invalid is worse than no receipt, so this is checked directly."""
-    cfg = load_config(write_config(workspace, "recipes_for_tests:Counter"))
+    cfg = load_config(write_config(workspace, "trainers_for_tests:Counter"))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
 
     assert result.receipt["kind"] == "run"
@@ -312,7 +312,7 @@ def test_a_run_receipt_verifies_against_itself(workspace):
 
 
 def test_dash_rebuilds_the_page_from_a_receipt(workspace):
-    cfg = load_config(write_config(workspace, "recipes_for_tests:Counter"))
+    cfg = load_config(write_config(workspace, "trainers_for_tests:Counter"))
     result = run_training(cfg, with_gate=False, on_line=lambda _: None)
 
     out = dashboard_from_receipt(result.receipt_path, workspace / "rebuilt.html")
@@ -324,7 +324,7 @@ def test_dash_rebuilds_the_page_from_a_receipt(workspace):
 def test_the_gate_blocks_a_run_before_anything_launches(workspace):
     cfg = load_config(write_config(
         workspace,
-        "recipes_for_tests:Counter",
+        "trainers_for_tests:Counter",
         data={"train": "missing.jsonl"},
     ))
     result = run_training(cfg, with_gate=True, on_line=lambda _: None)

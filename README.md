@@ -28,7 +28,7 @@ entries are against this tool**:
 - the first receipt `mdt run` ever wrote failed its own `mdt verify` as TAMPERED: a field was added to the body after the digest was taken ([D-007](FINDINGS.md#d-007))
 - a resumed run re-trained on batches it had already done: 20 steps covered 12 distinct batches, and nothing reported it ([D-008](FINDINGS.md#d-008))
 - a checkpoint killed halfway through was treated as resumable, because "not empty" was standing in for "complete" ([D-009](FINDINGS.md#d-009))
-- a hung recipe was polled forever, because "stalled" and "slow" look identical without the job's own pace to compare against ([D-010](FINDINGS.md#d-010))
+- a hung trainer was polled forever, because "stalled" and "slow" look identical without the job's own pace to compare against ([D-010](FINDINGS.md#d-010))
 - the gate printed `effective batch = 32` for a job that trained at 8, because `grad_accum` was read by a check and by nothing else ([D-011](FINDINGS.md#d-011))
 - every restart row in every receipt recorded where the attempt ended in the field for where it started ([D-012](FINDINGS.md#d-012))
 - a resumed run drew a loss curve that folded back on itself, and a run with a custom checkpoint directory failed its own checkpoint check ([D-013](FINDINGS.md#d-013), [D-014](FINDINGS.md#d-014))
@@ -57,9 +57,9 @@ why the bug is always in the part you did not port over.
 `mdt run` owns that part. You write the model:
 
 ```python
-from moons_dont_talk import Recipe
+from moons_dont_talk import Trainer
 
-class Mine(Recipe):
+class Mine(Trainer):
     def setup(self, ctx):
         self.model = build_model()
         self.opt = torch.optim.AdamW(self.model.parameters(), lr=ctx.get("lr", 2e-4))
@@ -83,14 +83,14 @@ Point the config at it and never write a launcher again:
 
 ```yaml
 train:
-  recipe: "train_mine:Mine"
+  trainer: "train_mine:Mine"
   max_steps: 400
   checkpoint_every: 50
 run:
   max_restarts: 3       # relaunch from the last checkpoint when a process dies
   keep_last: 3
 params:
-  lr: 2.0e-4            # reaches the recipe as ctx.get("lr")
+  lr: 2.0e-4            # reaches the trainer as ctx.get("lr")
 ```
 
 ```bash
@@ -107,7 +107,7 @@ mdt run                 # gate, then run, then receipt
   PASS  run-checkpoint-final         last checkpoint on disk is step 400
   PASS  run-cost                     $0.00 over 0.00 h of $5.00
 run: 400 steps of 400 in 0.00 h, $0.00
-dashboard: runs/recipe/mdt/run/20260907_033306_dashboard.html
+dashboard: runs/trainer/mdt/run/20260907_033306_dashboard.html
 receipt: mdt_d5ba0e
 verdict: PASS: the run finished and the receipt says so.
 ```
@@ -119,7 +119,7 @@ Three things happen there that a hand-written launcher usually skips:
   is the preempted-GPU case and it is the reason checkpoints exist.
   `tests/test_run.py` kills a real process to prove it.
 - **A hang dies.** "Stalled" is measured against the job's own pace, a rolling
-  median of its step time, so a slow recipe is left alone and a wedged one is
+  median of its step time, so a slow trainer is left alone and a wedged one is
   killed. A run that has not produced its first step yet is a different fault
   and says so.
 - **A broken job fails fast.** Two attempts in a row that produce no steps at
@@ -133,7 +133,7 @@ Three things happen there that a hand-written launcher usually skips:
 - **A failed run still gets a receipt.** Whatever happened is written down,
   including the runs that did not finish.
 
-Any trainer that speaks the protocol works with `mdt run` too; the recipe is
+Any trainer that speaks the protocol works with `mdt run` too; the trainer is
 the shortcut, not the requirement. Keep using `train.command` and the
 Hugging Face adapter if you already have a trainer.
 
@@ -231,7 +231,7 @@ Python 3.10+. No network calls, ever. Nothing leaves the machine.
 python examples/make_data.py         # small synthetic dataset
 mdt gate -c examples/mdt.yaml        # gate the toy job, about 5 s
 mdt gate -c examples/mdt_hf.yaml     # gate a real Trainer job, about 40 s, CPU, no downloads
-mdt run  -c examples/mdt_recipe.yaml # gate and run 400 steps of a recipe, about 5 s, then open the dashboard
+mdt run  -c examples/mdt_trainer.yaml # gate and run 400 steps of a trainer, about 5 s, then open the dashboard
 mdt verify examples/runs/toy/mdt/<stamp>_receipt_mdt_xxxxxx.json
 ```
 
@@ -410,14 +410,14 @@ came from running the gate on ground it was not written for.
 
 **From `mdt run` on, the step loop is mine.** The gate's whole claim is that
 it does not take the trainer's word for anything, and the loop is about a
-hundred lines in `adapters/recipe_entry.py` that now sit inside your run. It
+hundred lines in `adapters/trainer_entry.py` that now sit inside your run. It
 is covered by the same planted-defect corpus as the checks and it is driven
 in a subprocess so checkpoint restore is still proven in a fresh process, but
 a bug there is a bug in your training, and it goes in FINDINGS.md as a D
 entry like everything else. If you would rather mdt never touched your loop,
 `mdt gate` is unchanged and still the whole tool.
 
-**A canary is a canary.** Twenty steps say the recipe starts, checkpoints,
+**A canary is a canary.** Twenty steps say the trainer starts, checkpoints,
 restores, and does not explode. They do not say it converges, and a run that
 fails at step 40,000 passes every check here. Timing and cost projections are
 only meaningful on the hardware that will run the job.
@@ -435,8 +435,8 @@ paths, hashes, and config values; treat them like logs.
 
 - **[FINDINGS.md](FINDINGS.md)**: what it found, in real training runs and in itself; permanent ids, nothing deleted
 - **[CHANGELOG.md](CHANGELOG.md)**: every release
-- **[examples/](examples/)**: the toy job, the recipe job, the live `Trainer` job, the Modal GPU job
-- **[src/moons_dont_talk/recipe.py](src/moons_dont_talk/recipe.py)**: the four methods you write, in one docstring
+- **[examples/](examples/)**: the toy job, the trainer job, the live `Trainer` job, the Modal GPU job
+- **[src/moons_dont_talk/trainer.py](src/moons_dont_talk/trainer.py)**: the four methods you write, in one docstring
 - **[src/moons_dont_talk/protocol.py](src/moons_dont_talk/protocol.py)**: the whole trainer contract in one docstring
 
 ## Lineage
@@ -445,6 +445,13 @@ Sibling of [dinostomp](https://github.com/collapseindex/dinostomp) (dataset
 and eval validity). Same method: negative-tested checks, honest coverage, a
 public ledger of the tool's own defects. Different cargo: dinostomp inspects
 what goes on the pallet, moons-dont-talk inspects the truck before it leaves.
+
+## Third-party
+
+The dashboard embeds the [Fredoka](https://github.com/hafontia/Fredoka)
+typeface (SIL Open Font License 1.1), subsetted to about 20 KB of WOFF2 and
+inlined as base64, because a link to a font CDN would break the promise that
+opening the page makes no network request. See [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Citing, contributing, license
 

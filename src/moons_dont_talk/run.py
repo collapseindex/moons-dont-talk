@@ -59,7 +59,7 @@ def latest_checkpoint_dir(ckpt_dir: Path) -> Optional[tuple[int, Path]]:
     """The highest COMPLETE checkpoint on disk, not the one a log claims.
 
     Complete means the state file is there, which the writer only creates after
-    the recipe's save has returned. A directory left half-written by a killed
+    the trainer's save has returned. A directory left half-written by a killed
     process has files in it and is not a checkpoint (D-009); resuming from one
     is worse than not resuming at all, because it looks like it worked."""
     if not ckpt_dir.exists():
@@ -115,6 +115,8 @@ class RunResult:
     target_steps: Optional[int] = None
     losses: list[tuple[int, float]] = field(default_factory=list)
     checkpoints: list[int] = field(default_factory=list)   # steps a checkpoint was written at
+    # anything else the trainer reported: grad_norm, lr, tokens_per_s, eval metrics
+    metrics: dict[str, list[tuple[int, float]]] = field(default_factory=dict)
     wall_s: float = 0.0
     cost_usd: Optional[float] = None
     stopped_reason: Optional[str] = None
@@ -149,6 +151,7 @@ class RunResult:
             "stopped_reason": self.stopped_reason,
             "hung_reason": self.hung_reason,
             "checkpoints": sorted(set(self.checkpoints)),
+            "metrics": sorted(self.metrics),
             "telemetry": self.telemetry_path,
         }
 
@@ -162,15 +165,15 @@ class RunResult:
         }
 
 
-def _recipe_env(cfg: JobConfig, work: Path, ckpt_dir: Path, tele: Path, resume: Optional[Path]) -> dict[str, str]:
-    from .adapters.recipe_entry import (
+def _trainer_env(cfg: JobConfig, work: Path, ckpt_dir: Path, tele: Path, resume: Optional[Path]) -> dict[str, str]:
+    from .adapters.trainer_entry import (
         ENV_EVAL_EVERY,
         ENV_GRAD_ACCUM,
         ENV_GROUP,
         ENV_OUT_DIR,
         ENV_PARAMS,
-        ENV_RECIPE,
-        ENV_RECIPE_PATH,
+        ENV_TRAINER,
+        ENV_TRAINER_PATH,
         ENV_SEED,
     )
 
@@ -183,9 +186,9 @@ def _recipe_env(cfg: JobConfig, work: Path, ckpt_dir: Path, tele: Path, resume: 
     env[ENV_OUT_DIR] = str(cfg.output_dir)
     env[ENV_EVAL_EVERY] = str(cfg.train.eval_every or 0)
     env["MDT_KEEP_LAST"] = str(cfg.run.keep_last)
-    if cfg.train.recipe:
-        env[ENV_RECIPE] = cfg.train.recipe
-        env[ENV_RECIPE_PATH] = str(cfg.base_dir)
+    if cfg.train.trainer:
+        env[ENV_TRAINER] = cfg.train.trainer
+        env[ENV_TRAINER_PATH] = str(cfg.base_dir)
         env[ENV_PARAMS] = json.dumps(cfg.params, default=str)
         # These are different numbers with different units. Before D-011 they
         # were fused with an `or`, so a job that set only grad_accum was told
@@ -197,9 +200,9 @@ def _recipe_env(cfg: JobConfig, work: Path, ckpt_dir: Path, tele: Path, resume: 
 
 
 def _command(cfg: JobConfig) -> list[str]:
-    """A recipe runs through the entry module; a bare command runs as given."""
-    if cfg.train.recipe:
-        return [sys.executable, "-m", "moons_dont_talk.adapters.recipe_entry"]
+    """A trainer runs through the entry module; a bare command runs as given."""
+    if cfg.train.trainer:
+        return [sys.executable, "-m", "moons_dont_talk.adapters.trainer_entry"]
     return build_command(cfg)
 
 
@@ -315,7 +318,7 @@ def run_training(
 
     while True:
         attempt_index += 1
-        env = _recipe_env(cfg, work, ckpt_dir, tele, resume)
+        env = _trainer_env(cfg, work, ckpt_dir, tele, resume)
         cmd = _command(cfg)
         t0 = time.perf_counter()
         start_steps = result.steps_done
@@ -366,6 +369,14 @@ def run_training(
                         result.losses.append((step, loss))
                 elif kind == EVENT_CHECKPOINT and isinstance(ev.get("step"), int):
                     result.checkpoints.append(ev["step"])
+                elif kind in ("metrics", "eval") and isinstance(ev.get("step"), int):
+                    for key, val in (ev.get("metrics") or {}).items():
+                        try:
+                            f = float(val)
+                        except (TypeError, ValueError):
+                            continue
+                        if f == f:                       # a NaN metric is not a data point
+                            result.metrics.setdefault(str(key), []).append((ev["step"], f))
                 elif kind == EVENT_END and ev.get("status") == "error":
                     say(f"  trainer reported an error: {ev.get('message')}")
 
@@ -463,7 +474,7 @@ def run_training(
         else:
             restarts_used += 1
 
-        # A process that never produced one step is not a glitch. It is a recipe
+        # A process that never produced one step is not a glitch. It is a trainer
         # that does not run: a typo, a missing file, a bad import. Retrying it
         # produces the same failure at machine speed.
         if not made_progress and zero_progress_streak >= 1:

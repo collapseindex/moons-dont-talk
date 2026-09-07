@@ -20,6 +20,13 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from .findings import FAIL, NA, PASS, UNAVAILABLE, WARN, coverage, verdict
 
+try:
+    from ._font import font_css
+except ImportError:                      # a checkout without the generated font still renders
+    def font_css() -> str:
+        return ""
+
+
 if TYPE_CHECKING:  # pragma: no cover
     from .config import JobConfig
     from .run import RunResult
@@ -193,13 +200,28 @@ def _moon(progress: float, live: bool) -> str:
             out.append(f'<rect x="{cx}" y="{cy}" width="{MOON_PX}" height="{MOON_PX}" class="{cls}"{delay}/>')
         return "".join(out)
 
+    # Each lit pixel glows on its own: a blurred copy of the lit group sits
+    # under the crisp one, so light bleeds from every square and pools where
+    # they cluster, instead of one soft ring around the whole disc.
+    lit_rects = draw(lit, "px-lit", True)
+
     pct = f"{p * 100:.0f}%"
     phase = ("new" if p < 0.02 else "waxing crescent" if p < 0.25 else "first quarter" if p < 0.3
              else "waxing gibbous" if p < 0.98 else "full")
-    return f"""<svg viewBox="-6 -6 {size + 12} {size + 12}" class="moon{' glow' if live else ''}"
+    return f"""<svg viewBox="-10 -10 {size + 20} {size + 20}" class="moon{' glow' if live else ''}"
      role="img" aria-label="run progress {pct}, moon is {phase}">
-  {draw(dark, "px-dark", False)}
-  {draw(lit, "px-lit", True)}
+  <defs>
+    <filter id="mdt-bloom" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="3.2" result="soft"/>
+      <feGaussianBlur stdDeviation="1.1" result="tight"/>
+      <feMerge>
+        <feMergeNode in="soft"/><feMergeNode in="soft"/><feMergeNode in="tight"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <g class="px-void">{draw(dark, "px-dark", False)}</g>
+  <g class="bloom" filter="url(#mdt-bloom)">{lit_rects}</g>
+  <g class="crisp">{lit_rects}</g>
 </svg>"""
 
 
@@ -273,6 +295,44 @@ def render(cfg: "JobConfig", result: "RunResult", live: bool = False) -> str:
         first, last = curve[0][1], curve[-1][1]
         stats.append(_stat("Loss", f"{last:.4f}", f"from {first:.4f}"))
 
+    # Extra series the trainer volunteered. Gradient norm first, because it
+    # moves before the loss does: the BLOOM and OPT logbooks both record grad
+    # norm spiking while the loss still looked fine.
+    events_for_charts: list[tuple[int, str]] = []
+    for _a in getattr(result, "attempts", []):
+        if getattr(_a, "resumed_from_step", None):
+            events_for_charts.append((_a.resumed_from_step, "restart"))
+    metrics = getattr(result, "metrics", None) or {}
+    extra_charts = ""
+    panels = []
+    for key, title, note in (
+        ("grad_norm", "Gradient norm",
+         "Spikes here lead the loss. A flat zero is not a calm run, it is a broken one: "
+         "no gradient reached the weights."),
+        ("lr", "Learning rate",
+         "A schedule that jumps at a restart is the schedule failing to restore."),
+    ):
+        series = sorted(dict(metrics.get(key, [])).items())
+        if len(series) < 2:
+            continue
+        panels.append(
+            f'<h3 class="chart-h">{html.escape(title)}</h3>'
+            f'<p class="lede">{html.escape(note)}</p>'
+            f'<div class="panel">{_chart(series, events_for_charts)}</div>'
+        )
+    for key, vals in sorted(metrics.items()):
+        if key in ("grad_norm", "lr"):
+            continue
+        series = sorted(dict(vals).items())
+        if len(series) < 2:
+            continue
+        panels.append(
+            f'<h3 class="chart-h">{html.escape(key)}</h3>'
+            f'<div class="panel">{_chart(series, events_for_charts)}</div>'
+        )
+    if panels:
+        extra_charts = "<h2>What else the run reported</h2>" + "".join(panels)
+
     events: list[tuple[int, str]] = []
     for a in getattr(result, "attempts", []):
         if getattr(a, "resumed_from_step", None):
@@ -339,12 +399,13 @@ def render(cfg: "JobConfig", result: "RunResult", live: bool = False) -> str:
 {refresh}
 <title>{html.escape(name)} · mdt run</title>
 <style>
+{font_css()}
 :root {{
   --bg:#fbfaf8; --panel:#ffffff; --ink:#1b1a18; --ink2:#57534e; --ink3:#8a837c;
   --rule:#e7e3dd; --accent:#2f6f6a; --accent-soft:#2f6f6a1f; --track:#e7e3dd;
   --pass:#2f6f4f; --warn:#9a6b12; --fail:#a33a2a; --na:#8a837c;
   --sky:#eef1f4; --star:#8fa3b8; --moon-lit:#3f7f88; --moon-dark:#cfd8de;
-  --moon-glow:#3f7f8833;
+  --moon-glow:#3f7f8833; --moon-bloom:#5fb0b8;
 }}
 @media (prefers-color-scheme: dark) {{
   :root:not([data-theme="light"]) {{
@@ -353,6 +414,7 @@ def render(cfg: "JobConfig", result: "RunResult", live: bool = False) -> str:
     --pass:#67c28c; --warn:#e0b155; --fail:#f08a75; --na:#8a847c;
     --track:#2b2f37; --sky:#0d1017; --star:#cfe6ff;
     --moon-lit:#dfeaf5; --moon-dark:#1c2129; --moon-glow:#9fd8ff4d;
+    --moon-bloom:#8fd0ff;
   }}
 }}
 :root[data-theme="dark"] {{
@@ -361,14 +423,15 @@ def render(cfg: "JobConfig", result: "RunResult", live: bool = False) -> str:
   --pass:#67c28c; --warn:#e0b155; --fail:#f08a75; --na:#8a847c;
   --track:#2b2f37; --sky:#0d1017; --star:#cfe6ff;
   --moon-lit:#dfeaf5; --moon-dark:#1c2129; --moon-glow:#9fd8ff4d;
+    --moon-bloom:#8fd0ff;
 }}
 * {{ box-sizing:border-box; }}
 body {{
   margin:0; background:var(--bg); color:var(--ink);
-  font:15px/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  font:15px/1.6 Fredoka,ui-rounded,ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
 }}
 .wrap {{ max-width:1000px; margin:0 auto; padding:32px 20px 64px; }}
-h1 {{ font-size:22px; margin:0 0 2px; letter-spacing:-0.01em; display:flex;
+h1 {{ font-size:23px; font-weight:600; margin:0 0 2px; letter-spacing:0; display:flex;
      align-items:center; gap:10px; flex-wrap:wrap; }}
 
 /* ---- the sky, the moon, and the one number you want from across the room */
@@ -376,8 +439,8 @@ h1 {{ font-size:22px; margin:0 0 2px; letter-spacing:-0.01em; display:flex;
         background:var(--sky); padding:22px 22px 18px; margin-bottom:18px; }}
 .hero-in {{ position:relative; display:flex; align-items:center; gap:22px; flex-wrap:wrap; }}
 .hero-text {{ min-width:200px; }}
-.big {{ font-size:34px; margin:2px 0 4px; letter-spacing:-0.03em; font-variant-numeric:tabular-nums;
-       line-height:1; }}
+.big {{ font-size:36px; font-weight:600; margin:4px 0 4px; letter-spacing:-0.01em;
+       font-variant-numeric:tabular-nums; line-height:1; }}
 .big span {{ font-size:14px; color:var(--ink3); letter-spacing:0; }}
 .sky {{ position:absolute; inset:0; pointer-events:none; }}
 .sky i {{ position:absolute; border-radius:50%; background:var(--star);
@@ -385,18 +448,25 @@ h1 {{ font-size:22px; margin:0 0 2px; letter-spacing:-0.01em; display:flex;
 @keyframes twinkle {{ 0%,100% {{ opacity:.12; transform:scale(.8); }}
                       50% {{ opacity:.85; transform:scale(1); }} }}
 
-.moon {{ width:132px; height:132px; flex:none; shape-rendering:crispEdges;
-        filter:drop-shadow(0 0 10px var(--moon-glow)); }}
+.moon {{ width:140px; height:140px; flex:none; }}
+.moon .px-void {{ shape-rendering:crispEdges; }}
+.moon .crisp {{ shape-rendering:crispEdges; }}
 .moon .px-dark {{ fill:var(--moon-dark); }}
 .moon .px-lit  {{ fill:var(--moon-lit); animation:litup .5s steps(3) both; }}
-.moon.glow {{ animation:breathe 3.6s ease-in-out infinite; }}
+/* the bloom layer is the glow: every lit pixel bleeds, and the light pools
+   where pixels crowd together, which is what makes it read as pixel art lit
+   from behind rather than a disc with a shadow under it */
+.moon .bloom {{ opacity:.85; }}
+.moon .bloom .px-lit {{ fill:var(--moon-bloom); }}
+.moon.glow .bloom {{ animation:breathe 3.6s ease-in-out infinite; }}
 @keyframes litup {{ from {{ opacity:0; }} to {{ opacity:1; }} }}
-@keyframes breathe {{ 0%,100% {{ filter:drop-shadow(0 0 8px var(--moon-glow)); }}
-                      50% {{ filter:drop-shadow(0 0 20px var(--moon-glow)); }} }}
+@keyframes breathe {{ 0%,100% {{ opacity:.62; }} 50% {{ opacity:1; }} }}
 h2 {{ font-size:15px; text-transform:uppercase; letter-spacing:0.08em; color:var(--ink2);
      margin:36px 0 10px; font-weight:600; }}
 h3 {{ font-size:13px; text-transform:uppercase; letter-spacing:0.06em; color:var(--ink3);
      margin:20px 0 6px; font-weight:600; }}
+h3.chart-h {{ font-size:14px; text-transform:none; letter-spacing:0; color:var(--ink2);
+             margin:22px 0 2px; }}
 .sub {{ color:var(--ink2); margin:2px 0 0; font-size:13px; }}
 .lede {{ color:var(--ink2); font-size:13px; margin:0 0 10px; }}
 .live {{ background:var(--accent); color:var(--bg); font-size:11px; font-weight:700;
@@ -494,6 +564,8 @@ footer {{ margin-top:40px; padding-top:14px; border-top:1px solid var(--rule);
 learned the thing you wanted. Score it on held-out data before you believe it.
 {chart_note}</p>
 <div class="panel">{_chart(curve, events)}</div>
+
+{extra_charts}
 
 {attempts_html}
 

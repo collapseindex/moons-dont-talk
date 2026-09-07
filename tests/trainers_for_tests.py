@@ -1,4 +1,4 @@
-"""Recipes the run tests drive. Kept out of test_run.py because the runner
+"""Trainers the run tests drive. Kept out of test_run.py because the runner
 imports them by name in a fresh subprocess, which is the whole point."""
 
 from __future__ import annotations
@@ -8,10 +8,10 @@ import os
 import time
 from pathlib import Path
 
-from moons_dont_talk import Ctx, Recipe
+from moons_dont_talk import Ctx, Trainer
 
 
-class Counter(Recipe):
+class Counter(Trainer):
     """Loss falls predictably, so a test can assert on the curve."""
 
     def setup(self, ctx: Ctx) -> None:
@@ -39,7 +39,7 @@ class Counter(Recipe):
 class CrashOnce(Counter):
     """Dies hard at a given step, once. A file on disk remembers that it has
     already crashed, so the relaunch gets through: this is the preempted-GPU
-    case, not a recipe that is simply broken."""
+    case, not a trainer that is simply broken."""
 
     def setup(self, ctx: Ctx) -> None:
         super().setup(ctx)
@@ -83,7 +83,7 @@ class AlwaysCrashes(Counter):
     configured number of restarts rather than looping forever."""
 
     def train_step(self, ctx: Ctx, batch) -> float:
-        raise RuntimeError("this recipe is broken on purpose")
+        raise RuntimeError("this trainer is broken on purpose")
 
 
 class Hangs(Counter):

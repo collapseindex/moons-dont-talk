@@ -1,23 +1,23 @@
-"""The step loop that runs a Recipe, as a process that speaks the protocol.
+"""The step loop that runs a Trainer, as a process that speaks the protocol.
 
 `mdt run` and `mdt gate` both launch this module rather than calling into
 it, for the same reason the canary always did: a checkpoint that only
 restores inside the process that wrote it has not been proven. Everything
 here is driven by the environment variables in protocol.py, plus:
 
-    MDT_RECIPE       module:attr of the Recipe to run
-    MDT_RECIPE_PATH  directory to put on sys.path first (the config's dir)
-    MDT_PARAMS       JSON object handed to the recipe as ctx.params
-    MDT_GROUP        batch size reported to the recipe as ctx.group
-    MDT_GRAD_ACCUM   accumulation factor reported as ctx.grad_accum (the recipe
+    MDT_TRAINER       module:attr of the Trainer to run
+    MDT_TRAINER_PATH  directory to put on sys.path first (the config's dir)
+    MDT_PARAMS       JSON object handed to the trainer as ctx.params
+    MDT_GROUP        batch size reported to the trainer as ctx.group
+    MDT_GRAD_ACCUM   accumulation factor reported as ctx.grad_accum (the trainer
                      does the accumulating; mdt only carries the number)
-    MDT_SEED         base seed; the recipe shuffles on seed + epoch
+    MDT_SEED         base seed; the trainer shuffles on seed + epoch
     MDT_OUT_DIR      the run directory
-    MDT_EVAL_EVERY   run Recipe.evaluate every N steps (0 = only at the end)
+    MDT_EVAL_EVERY   run Trainer.evaluate every N steps (0 = only at the end)
 
 Run it directly if you want to train without the gate:
 
-    MDT_RECIPE=train_mine:Mine python -m moons_dont_talk.adapters.recipe_entry
+    MDT_TRAINER=train_mine:Mine python -m moons_dont_talk.adapters.trainer_entry
 """
 
 from __future__ import annotations
@@ -31,10 +31,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..protocol import TelemetryWriter, TrainerDirectives
-from ..recipe import Ctx, Recipe, load_recipe
+from ..trainer import Ctx, Trainer, load_trainer
 
-ENV_RECIPE = "MDT_RECIPE"
-ENV_RECIPE_PATH = "MDT_RECIPE_PATH"
+ENV_TRAINER = "MDT_TRAINER"
+ENV_TRAINER_PATH = "MDT_TRAINER_PATH"
 ENV_PARAMS = "MDT_PARAMS"
 ENV_GROUP = "MDT_GROUP"
 ENV_GRAD_ACCUM = "MDT_GRAD_ACCUM"
@@ -43,7 +43,7 @@ ENV_OUT_DIR = "MDT_OUT_DIR"
 ENV_EVAL_EVERY = "MDT_EVAL_EVERY"
 
 CHECKPOINT_PREFIX = "step-"
-# mdt writes this file into a checkpoint directory AFTER the recipe's own save
+# mdt writes this file into a checkpoint directory AFTER the trainer's own save
 # returns. Its presence is what makes a checkpoint resumable, so a process
 # killed mid-save leaves a directory that is visibly incomplete (D-009), and it
 # carries the epoch so a resumed run does not re-walk an order it already
@@ -74,7 +74,7 @@ def _step_of(path: Path) -> Optional[int]:
 
 
 def _normalize(result: Any) -> tuple[Optional[float], dict[str, Any]]:
-    """A recipe may return a float or a dict. Everything that is not the loss
+    """A trainer may return a float or a dict. Everything that is not the loss
     rides along into the telemetry untouched."""
     if isinstance(result, dict):
         extra = dict(result)
@@ -108,12 +108,12 @@ def _prune(ckpt_dir: Path, keep_last: int, protect: set[str]) -> None:
 
 
 def main() -> int:
-    spec = os.environ.get(ENV_RECIPE)
+    spec = os.environ.get(ENV_TRAINER)
     if not spec:
-        print(f"{ENV_RECIPE} is not set; nothing to run", file=sys.stderr)
+        print(f"{ENV_TRAINER} is not set; nothing to run", file=sys.stderr)
         return 2
 
-    extra_path = os.environ.get(ENV_RECIPE_PATH)
+    extra_path = os.environ.get(ENV_TRAINER_PATH)
     if extra_path and extra_path not in sys.path:
         sys.path.insert(0, extra_path)
 
@@ -146,10 +146,10 @@ def main() -> int:
         params=params,
     )
 
-    recipe: Optional[Recipe] = None
+    trainer: Optional[Trainer] = None
     try:
-        recipe = load_recipe(spec)
-        recipe.setup(ctx)
+        trainer = load_trainer(spec)
+        trainer.setup(ctx)
     except Exception as exc:  # setup failing is a real verdict, not a crash to hide
         traceback.print_exc()
         tele.end(status="error", message=f"setup failed: {exc}")
@@ -160,11 +160,11 @@ def main() -> int:
         resume_path = Path(directives.resume_from)
         step = _step_of(resume_path)
         try:
-            recipe.load(ctx, resume_path)
+            trainer.load(ctx, resume_path)
         except Exception as exc:
             traceback.print_exc()
             tele.end(status="error", message=f"resume failed: {exc}")
-            recipe.teardown(ctx)
+            trainer.teardown(ctx)
             return 1
         if step is not None:
             ctx.step = step
@@ -188,19 +188,19 @@ def main() -> int:
             return
         path = ckpt_dir / f"{CHECKPOINT_PREFIX}{step}"
         path.mkdir(parents=True, exist_ok=True)
-        recipe.save(ctx, path)
+        trainer.save(ctx, path)
         # Written last, on purpose: a checkpoint is only complete once the
-        # recipe's save has returned, and the reader requires this file.
+        # trainer's save has returned, and the reader requires this file.
         (path / STATE_FILE).write_text(
             json.dumps({"step": step, "epoch": ctx.epoch, "batch_in_epoch": ctx.batch_in_epoch,
-                        "written_at": time.time(), "recipe": spec}),
+                        "written_at": time.time(), "trainer": spec}),
             encoding="utf-8",
         )
         tele.checkpoint(step=step, path=str(path))
         _prune(ckpt_dir, keep_last, protect={str(path)})
 
     def run_eval(step: int) -> None:
-        metrics = recipe.evaluate(ctx)
+        metrics = trainer.evaluate(ctx)
         if metrics:
             tele._emit({"event": "eval", "step": step, "metrics": metrics})
             ctx.log(f"eval @{step}: " + ", ".join(f"{k}={v}" for k, v in metrics.items()))
@@ -215,7 +215,7 @@ def main() -> int:
             skip = ctx.batch_in_epoch
             seen_in_epoch = 0
             t_batch = time.perf_counter()
-            for batch in recipe.batches(ctx):
+            for batch in trainer.batches(ctx):
                 if seen_in_epoch < skip:
                     seen_in_epoch += 1
                     t_batch = time.perf_counter()
@@ -224,7 +224,7 @@ def main() -> int:
                 if max_steps is not None and ctx.step >= max_steps:
                     break
                 t0 = time.perf_counter()
-                result = recipe.train_step(ctx, batch)
+                result = trainer.train_step(ctx, batch)
                 loss, extra = _normalize(result)
                 ctx.step += 1
                 seen_in_epoch += 1
@@ -275,7 +275,7 @@ def main() -> int:
             status, message = "error", f"final checkpoint failed: {exc}"
 
     try:
-        recipe.teardown(ctx)
+        trainer.teardown(ctx)
     except Exception:
         traceback.print_exc()
 

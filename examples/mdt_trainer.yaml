@@ -1,12 +1,12 @@
-# The same toy job as mdt.yaml, but as a recipe: no launcher script, no
-# argument parser, no step loop. mdt owns all of that; recipe_toy.py is the model.
+# The same toy job as mdt.yaml, but as a trainer: no launcher script, no
+# argument parser, no step loop. mdt owns all of that; trainer_toy.py is the model.
 #
 #   python examples/make_data.py
-#   mdt run -c examples/mdt_recipe.yaml
+#   mdt run -c examples/mdt_trainer.yaml
 version: 1
 
 train:
-  recipe: "recipe_toy:ToyRecipe"
+  trainer: "trainer_toy:ToyTrainer"
   max_steps: 400
   per_device_batch_size: 16
   grad_accum: 1
@@ -15,7 +15,7 @@ train:
   eval_every: 200
   learning_rate: 0.5
   max_seq_len: 64
-  output_dir: runs/recipe
+  output_dir: runs/trainer
 
 data:
   train: data/train.jsonl

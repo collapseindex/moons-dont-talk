@@ -1,5 +1,22 @@
 # Changelog
 
+### v0.4.0 (2026-09-07)
+
+- **`Trainer` replaces `Recipe`.** Every other tool in the ecosystem uses
+  "recipe" for a preset it ships and you copy; mdt used it for a pointer to
+  your own class, which is the inverse. The config key is `train.trainer`, the
+  base class is `Trainer`, the entry module is `adapters/trainer_entry`.
+  `recipe:`, `Recipe` and `moons_dont_talk.recipe` all still work.
+- **Fredoka**, subsetted to WOFF2 and inlined as base64, so the dashboard has
+  its own typeface offline. About 20 KB per weight, two weights. SIL OFL 1.1,
+  see THIRD_PARTY.md. Built by `tools/build_font.py`, not at render time.
+- **The moon glows per pixel.** A blurred copy of the lit squares sits under the
+  crisp ones, so light bleeds from each pixel and pools where they crowd,
+  instead of one soft ring around the whole disc.
+- **Gradient norm gets its own chart**, and so does learning rate, and so does
+  anything else a trainer returns in the dict from `train_step`. Grad norm
+  moves before the loss does, which is why it is first.
+
 ### v0.3.0 (2026-09-07)
 
 A dashboard worth leaving open, and a supervisor that knows the difference
@@ -31,9 +48,9 @@ on it and the cap was the only thing in the way.
 
 - `mdt run`: gate, launch, watch, resume, stop on budget, receipt. Progress
   is read from telemetry, never from what the process printed.
-- `Recipe`: write `setup`, `batches`, `train_step`, `save`, `load` and mdt
+- `Trainer`: write `setup`, `batches`, `train_step`, `save`, `load` and mdt
   owns the CLI, the step loop, checkpoint cadence, resume and logging. No
-  launcher script per project. `train.recipe: "module:attr"` in the config,
+  launcher script per project. `train.trainer: "module:attr"` in the config,
   options under `params:`, reached as `ctx.get(...)`.
 - Crash recovery: a process killed mid-run relaunches from its last
   checkpoint, up to `run.max_restarts`. Proved in `tests/test_run.py` by
@@ -48,7 +65,7 @@ on it and the cap was the only thing in the way.
   a test asserts the file contains no external references.
 - `run:` config block (`max_restarts`, `resume`, `keep_last`, `seed`,
   `checkpoint_dir`, `dashboard_every_s`) and a free-form `params:` block.
-- `train.command` is no longer required when `train.recipe` is set.
+- `train.command` is no longer required when `train.trainer` is set.
 - Re-running a finished run reports that it is already at the target step
   instead of silently doing nothing.
 

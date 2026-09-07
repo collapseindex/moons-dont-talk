@@ -30,26 +30,26 @@ def test_unknown_key_is_a_config_error(tmp_path):
         load_config(_write(tmp_path, "version: 1\ntrain:\n  command: x\n  lr: 0.1\n"))
 
 
-def test_a_job_with_neither_command_nor_recipe_is_a_config_error(tmp_path):
-    with pytest.raises(ConfigError, match="command or a recipe"):
+def test_a_job_with_neither_command_nor_trainer_is_a_config_error(tmp_path):
+    with pytest.raises(ConfigError, match="command or a trainer"):
         load_config(_write(tmp_path, "version: 1\ntrain:\n  max_steps: 5\n"))
 
 
-def test_a_recipe_is_enough_without_a_command(tmp_path):
-    cfg = load_config(_write(tmp_path, "version: 1\ntrain:\n  recipe: mod:Thing\n  max_steps: 5\n"))
-    assert cfg.train.recipe == "mod:Thing"
+def test_a_trainer_is_enough_without_a_command(tmp_path):
+    cfg = load_config(_write(tmp_path, "version: 1\ntrain:\n  trainer: mod:Thing\n  max_steps: 5\n"))
+    assert cfg.train.trainer == "mod:Thing"
     assert cfg.train.command is None
 
 
-def test_a_recipe_must_name_an_attribute(tmp_path):
+def test_a_trainer_must_name_an_attribute(tmp_path):
     with pytest.raises(ConfigError, match="module:attr"):
-        load_config(_write(tmp_path, "version: 1\ntrain:\n  recipe: justamodule\n"))
+        load_config(_write(tmp_path, "version: 1\ntrain:\n  trainer: justamodule\n"))
 
 
 def test_params_are_free_form_and_not_validated(tmp_path):
     cfg = load_config(_write(
         tmp_path,
-        "version: 1\ntrain:\n  recipe: mod:Thing\nparams:\n  anything_at_all: 3\n  nested:\n    a: 1\n",
+        "version: 1\ntrain:\n  trainer: mod:Thing\nparams:\n  anything_at_all: 3\n  nested:\n    a: 1\n",
     ))
     assert cfg.params["anything_at_all"] == 3
     assert cfg.params["nested"] == {"a": 1}

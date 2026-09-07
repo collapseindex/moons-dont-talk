@@ -1,4 +1,4 @@
-"""A complete recipe in one file, with no dependencies and no CLI.
+"""A complete trainer in one file, with no dependencies and no CLI.
 
 Logistic regression on hashed bag-of-words features, the same model the toy
 trainer uses. The point is the shape, not the model: this is everything you
@@ -6,7 +6,7 @@ have to write to get `mdt run` to train, checkpoint, resume from a crash,
 enforce a budget, draw a dashboard and issue a receipt.
 
     python examples/make_data.py
-    mdt run -c examples/mdt_recipe.yaml
+    mdt run -c examples/mdt_trainer.yaml
 
 Compare it to `adapters/toy_trainer.py`, which does the same job as a
 standalone script: that file is 192 lines, most of them argument parsing, a
@@ -21,7 +21,7 @@ import random
 import zlib
 from pathlib import Path
 
-from moons_dont_talk import Ctx, Recipe
+from moons_dont_talk import Ctx, Trainer
 
 FEATURE_DIM = 64
 
@@ -36,12 +36,12 @@ def featurize(text: str) -> list[float]:
     return [v / norm for v in vec]
 
 
-class ToyRecipe(Recipe):
+class ToyTrainer(Trainer):
     def setup(self, ctx: Ctx) -> None:
         self.lr = float(ctx.get("lr", 0.5))
         self.weights = [0.0] * FEATURE_DIM
         self.bias = 0.0
-        # mdt runs the recipe with the config's directory as the working
+        # mdt runs the trainer with the config's directory as the working
         # directory, so a path from mdt.yaml resolves the way it reads.
         rows_path = Path(ctx.get("train_file", "data/train.jsonl"))
         self.rows = []

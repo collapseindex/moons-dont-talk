@@ -36,7 +36,7 @@ DEFAULT_CANARY_RESUME_STEPS = 5
 DEFAULT_CANARY_TIMEOUT_S = 600
 DEFAULT_CANARY_WARMUP_STEPS = 2
 # A supervised run relaunches from the last checkpoint this many times before
-# it gives up, which is the preempted-GPU case rather than a broken recipe.
+# it gives up, which is the preempted-GPU case rather than a broken trainer.
 DEFAULT_MAX_RESTARTS = 3
 # A hung run looks exactly like a slow one, so "stalled" is defined against the
 # job's own measured step time rather than a fixed number. Floors matter because
@@ -57,7 +57,8 @@ UNPINNED_REVISIONS = {"", "main", "master", "latest", "head"}
 @dataclass
 class TrainSpec:
     command: Any = None  # str or list[str]
-    recipe: Optional[str] = None  # "module:attr" of a Recipe; mdt then owns the loop
+    trainer: Optional[str] = None  # "module:attr" of a Trainer; mdt then owns the loop
+    recipe: Optional[str] = None   # deprecated spelling of `trainer`, still accepted
     max_steps: Optional[int] = None
     per_device_batch_size: Optional[int] = None
     grad_accum: int = 1
@@ -207,8 +208,8 @@ def _build(cls, section: Any, name: str):
 
 
 def _params(section: Any) -> dict[str, Any]:
-    """`params:` is the recipe's own options and is deliberately not validated:
-    mdt does not know what your recipe needs. It is fingerprinted with the rest
+    """`params:` is the trainer's own options and is deliberately not validated:
+    mdt does not know what your trainer needs. It is fingerprinted with the rest
     of the config, so changing one invalidates the receipt."""
     if section is None:
         return {}
@@ -247,10 +248,14 @@ def load_config(path: str | Path) -> JobConfig:
         raw=copy.deepcopy(raw),
         path=p.resolve(),
     )
-    if cfg.train.command is None and not cfg.train.recipe:
-        raise ConfigError("train needs either a command or a recipe")
-    if cfg.train.recipe and ":" not in str(cfg.train.recipe):
-        raise ConfigError(f"train.recipe must be 'module:attr', got {cfg.train.recipe!r}")
+    # `recipe:` was the key through v0.3.0. Accept it, and say so once.
+    legacy = (raw.get("train") or {}).get("recipe") if isinstance(raw.get("train"), dict) else None
+    if legacy and not cfg.train.trainer:
+        cfg.train.trainer = legacy
+    if cfg.train.command is None and not cfg.train.trainer:
+        raise ConfigError("train needs either a command or a trainer")
+    if cfg.train.trainer and ":" not in str(cfg.train.trainer):
+        raise ConfigError(f"train.trainer must be 'module:attr', got {cfg.train.trainer!r}")
     return cfg
 
 
@@ -272,9 +277,9 @@ version: 1
 train:
   # Two ways to say what to train. Pick one.
   #
-  # 1. A recipe: you write setup/batches/train_step/save/load and mdt owns the
+  # 1. A trainer: you write setup/batches/train_step/save/load and mdt owns the
   #    CLI, the step loop, checkpoints, resume and logging. No launcher script.
-  # recipe: "train_mine:Mine"
+  # trainer: "train_mine:Mine"
   #
   # 2. A command: any trainer that honors the MDT_* environment variables
   #    (see README, Protocol). `{python}` expands to the interpreter running mdt.
@@ -316,7 +321,7 @@ run:                      # `mdt run`, the supervised full-length run
   seed: 0
   dashboard_every_s: 10
 
-params:                   # handed to your recipe as ctx.get("...")
+params:                   # handed to your trainer as ctx.get("...")
   # lr: 2.0e-4
 
 requirements:

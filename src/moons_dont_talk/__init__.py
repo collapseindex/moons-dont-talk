@@ -2,7 +2,7 @@
 
 Moons don't talk. Receipts do.
 
-    from moons_dont_talk import Recipe, Ctx
+    from moons_dont_talk import Trainer, Ctx
 
 `mdt gate` checks a job before the accelerators get it. `mdt run` gates it
 and then runs it: driving the steps, writing checkpoints, resuming from one
@@ -10,9 +10,12 @@ if the process dies, stopping at the budget you declared, and issuing a
 receipt for what actually happened.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 ENGINE_NAME = "moons-dont-talk"
 
-from .recipe import Ctx, Recipe  # noqa: E402
+from .trainer import Ctx, Trainer  # noqa: E402
 
-__all__ = ["Ctx", "Recipe", "__version__", "ENGINE_NAME"]
+#: `Recipe` was the name through v0.3.0. Kept so existing code imports cleanly.
+Recipe = Trainer
+
+__all__ = ["Ctx", "Trainer", "Recipe", "__version__", "ENGINE_NAME"]
