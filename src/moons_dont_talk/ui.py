@@ -38,6 +38,7 @@ from . import __version__
 from .config import TARGET_LOCAL, TARGETS
 from .ui_style import APP_CSS, THEME_INIT, THEME_SCRIPT
 from .pixel_art import feature_scene, pixel_scene, scene_card
+from .pages_guide import FOOTER_SCRIPT, footer
 from .pages_setup import HELP_SCRIPT, setup_form
 from .pages_workflow import AFTER_EMPTY, PREFLIGHT_INTRO, TRAINING_INTRO, TRAINING_SCRIPT
 from .approval import APPROVED, approve, status as approval_status, summarise
@@ -60,20 +61,23 @@ CLASS_HINTS = ("label", "class", "category", "target", "kind", "type", "source",
 #: has usually been prepared by an agent, and what they want is the record.
 #: See docs/RESPEC.md.
 STAGES = [
-    ("data", "Data", "exactly what trained it"),
-    ("plan", "Plan", "what was resolved, and why"),
+    ("plan", "Plan", "the data, the model, the numbers, the machine"),
     ("preflight", "Preflight", "what was proved, and what could not be"),
     ("run", "Run", "what happened, as it happened"),
     ("result", "Result", "whether it actually worked"),
 ]
 
-#: The names these categories had while the app was a wizard. Kept so a link
-#: somebody saved still lands somewhere.
-RENAMED = {"dataset": "data", "setup": "plan", "training": "run", "after": "result"}
+#: The names these categories had while the app was a wizard, plus Data, which
+#: is a square on Plan now: the dataset and the config arrive together as one
+#: job, and the record model already made a dataset snapshot part of a run
+#: rather than a sibling of one. Kept so a saved link still lands somewhere.
+RENAMED = {"dataset": "plan", "data": "plan", "setup": "plan",
+           "training": "run", "after": "result"}
 
 #: Not a stage. The five above are one job start to finish; this is every job
 #: you have run here, which is a different question and belongs off the path.
-SIDE_PAGES = [("models", "Models", "everything you have trained here")]
+SIDE_PAGES = [("models", "Models", "everything you have trained here"),
+              ("guide", "Guide", "what this is and how it works")]
 
 
 # ---------------------------------------------------------------- state
@@ -106,10 +110,10 @@ class Session:
         reachable at any time: an empty one says what would fill it, which is
         more use than a locked one saying to come back later.
         """
-        if name == "data":
-            return bool(self.dataset.get("ok"))
         if name == "plan":
-            if not self.config_path.exists():
+            # Both halves: something to train on, and a config nobody has to
+            # approve before it can run.
+            if not self.dataset.get("ok") or not self.config_path.exists():
                 return False
             return not approval_status(self.config_path).blocks_run
         if name == "preflight":
@@ -483,9 +487,11 @@ def layout(active: str, body: str, session: Optional[Session]) -> str:
   </header>
   <main id="workspace-main" tabindex="-1">
     <div class="eyebrow">{stage_label}</div>{body}
+    {footer()}
   </main>
 </div>
 <script>{THEME_SCRIPT}</script>
+<script>{FOOTER_SCRIPT}</script>
 <script>
 // Controls say what they do with data-fn / data-go and this dispatches them.
 // Nothing writes JavaScript inside an HTML attribute: that is how a quote once
@@ -505,18 +511,6 @@ document.addEventListener('change', function (ev) {{
 }});
 </script>
 </body></html>"""
-
-
-def page_data(s: Session) -> str:
-    from . import pages_dataset as pd
-
-    ok, note = dinostomp_available()
-    autoload = str(s.dataset.get("path", "")) if s.dataset.get("ok") else ""
-    body = pd.markup(ok, note)
-    battery = ('<button class="ghost" data-act="battery">Run the full battery</button>'
-               f'<span class="note" style="margin-left:10px">{html.escape(note)}</span>'
-               if ok else f'<span class="note">{html.escape(note)}</span>')
-    return layout("data", body + f"<script>{pd.script(battery, autoload)}</script>", s)
 
 
 def page_review(s: Session, st) -> str:
@@ -564,7 +558,7 @@ until you say so. Read the numbers, especially the last three.</p>
   <div class="row" style="grid-template-columns:1fr auto auto; align-items:end">
     <div><label for="who">Your name, for the record</label><input id="who" placeholder="alex"></div>
     <button data-fn="ok">Approve this run</button>
-    <a href="/data"><button class="ghost" type="button">Not yet</button></a>
+    <a href="/plan"><button class="ghost" type="button">Not yet</button></a>
   </div>
   <p class="note" style="margin:12px 0 0">Approval is bound to the exact bytes above. Change one
   number afterwards and it voids itself, naming the field that moved. It is a record of what you
@@ -637,7 +631,11 @@ def page_plan(s: Session) -> str:
     from .checks.env import detect_gpus
     seen, _how = detect_gpus()
 
-    body = setup_form(c, trainer_field, found_note, ds_note, source, seen) + f"""
+    from . import pages_dataset as pd
+
+    dino_ok, dino_note = dinostomp_available()
+    body = setup_form(c, trainer_field, found_note, ds_note, source, seen,
+                      pd.data_card(s.dataset, dino_ok, dino_note)) + pd.DETAIL + f"""
 <script>
 window.srcChanged = function () {{
   const src = v('msource');
@@ -663,7 +661,7 @@ window.save = async function () {{
     learning_rate: v('lr'), checkpoint_every: +v('ckpt'), seed: +v('seed'),
     max_hours: v('hours'), max_cost_usd: v('cost'), gpu_hourly_usd: v('rate'),
     devices: +v('devices'), target: v('target'), device_name: v('device_name'),
-    output_dir: v('out'), params: v('extra'),
+    output_dir: v('output_dir'), params: v('extra'),
     dataset: {json.dumps(s.dataset.get("path", ""))}
   }};
   const r = await fetch('/api/config', {{method:'POST', headers:{{'content-type':'application/json'}},
@@ -685,7 +683,15 @@ function v(id) {{ const e = document.getElementById(id); return e ? e.value.trim
 }})();
 function esc(x) {{ return String(x).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}})[c]); }}
 </script>"""
-    return layout("plan", body + "<script>" + HELP_SCRIPT + "</script>", s)
+    # The dataset script drives the Data square and everything under it: the
+    # drop box, the picker, the Hugging Face pane, the row editor, the battery.
+    autoload = str(s.dataset.get("path", "")) if s.dataset.get("ok") else ""
+    battery = ('<button class="ghost" data-act="battery">Run the full battery</button>'
+               f'<span class="note" style="margin-left:10px">{html.escape(dino_note)}</span>'
+               if dino_ok else f'<span class="note">{html.escape(dino_note)}</span>')
+    return layout("plan", body
+                  + "<script>" + HELP_SCRIPT + "</script>"
+                  + f"<script>{pd.script(battery, autoload)}</script>", s)
 
 
 #: Every phase a finding can carry, in the order the gate works through them.
@@ -937,6 +943,13 @@ def _fmt(v: Any, digits: int = 4) -> str:
     if isinstance(v, float):
         return f"{v:.{digits}g}"
     return str(v)
+
+
+def page_guide(s: Session) -> str:
+    """What this is, for somebody who did not build it."""
+    from .pages_guide import page
+
+    return layout("guide", page(), s)
 
 
 def page_models(s: Session) -> str:
@@ -1491,7 +1504,7 @@ class Handler(BaseHTTPRequestHandler):
             # content-length matters even with no body: under keep-alive the
             # client waits for one it was never told the size of.
             self.send_response(302)
-            self.send_header("location", "/data")
+            self.send_header("location", "/plan")
             self.send_header("content-length", "0")
             self.end_headers()
             return
@@ -1503,8 +1516,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("content-length", "0")
             self.end_headers()
             return
-        pages = {"/data": page_data, "/plan": page_plan, "/preflight": page_preflight,
-                 "/run": page_run, "/result": page_result, "/models": page_models}
+        pages = {"/plan": page_plan, "/preflight": page_preflight,
+                 "/run": page_run, "/result": page_result, "/models": page_models,
+                 "/guide": page_guide}
         if path in pages:
             return self.html(pages[path](s))
         if path.startswith("/models/"):
@@ -1534,7 +1548,7 @@ class Handler(BaseHTTPRequestHandler):
             if r is not None and r.dashboard_path and Path(r.dashboard_path).exists():
                 return self.html(Path(r.dashboard_path).read_text(encoding="utf-8"))
             return self.html(layout("result", "<h1>No dashboard yet</h1>", s), 404)
-        self.html(layout("data", "<h1>Not found</h1>", s), 404)
+        self.html(layout("plan", "<h1>Not found</h1>", s), 404)
 
     def do_POST(self) -> None:  # noqa: N802
         s = self.session

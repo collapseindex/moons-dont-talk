@@ -8,7 +8,7 @@
 
 **Moons don't talk. Receipts do.**
 
-<sub>v0.14.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
+<sub>v0.15.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
 
 A training run is a launch. Almost nobody runs the preflight, and almost
 nobody keeps the flight recorder either.
@@ -214,27 +214,39 @@ of what a job config can hold, and anything it has no field for, such as
 `max_seq_len`, `run.stall_factor` or an eval split, is carried through untouched.
 
 
-Five categories in a sidebar. Not a wizard: there is no step 4 of 5, nothing is
+Four categories in a sidebar. Not a wizard: there is no step 3 of 4, nothing is
 locked until something earlier finishes, and every entry is reachable at any
 time. By the time somebody opens this app the run has usually been prepared
 elsewhere, so what they want is the record. See [docs/RESPEC.md](docs/RESPEC.md).
 
 | category | what it holds |
 |---|---|
-| **Data** | exactly what trained it: the file or the Hugging Face pull, the rows, the columns, the class balance, the edits, the dinostomp battery |
-| **Plan** | what was resolved and why: the trainer, the model, the numbers, where it runs, the budget. Becomes a **review screen** marked `NEEDS REVIEW` when somebody else wrote the config |
-| **Preflight** | what was proved, and what could not be: the quick pass, or the full gate that launches your trainer for real steps and proves the checkpoint restores in a fresh process |
+| **Plan** | the whole job in four squares: **Data** (the file or the Hugging Face pull, the rows, the columns, the class balance, with the row editor and the dinostomp battery below the grid), **Model**, **Training** and **Machine**. Becomes a **review screen** marked `NEEDS REVIEW` when somebody else wrote the config |
+| **Preflight** | what was proved, and what could not be: the quick pass, or the full gate that launches your trainer for real steps, proves the checkpoint restores in a fresh process, and measures what fits |
 | **Run** | what happened, as it happens: the moon, the loss curve, gradient norm, the checkpoints as they land, the [timeline](#the-timeline), and a stop button |
 | **Result** | whether it actually worked: what it cost, the checkpoints on disk, every check, and a button that re-derives the receipt |
+
+Data and Plan were separate pages until v0.15.0. They merged because the dataset
+and the config arrive together as one job when an agent brings them, and because
+a dataset snapshot was always part of a run rather than a sibling of one. The
+Data square is a summary when something is bound to the run and the intake when
+nothing is: showing a drop box to somebody whose data is already chosen is
+asking a question that has been answered.
 
 A mark beside a category means it holds something. It is a fact about the
 record, not a permission. An empty category says what would fill it, which is
 more use than a locked one saying to come back later.
 
-The wizard's URLs (`/dataset`, `/setup`, `/training`, `/after`) redirect to the
-new ones, so a saved link still lands somewhere.
+The wizard's URLs (`/dataset`, `/data`, `/setup`, `/training`, `/after`) redirect
+to the ones that replaced them, so a saved link still lands somewhere.
 
-Beside those five, off the path, sits **Models**: everything you have trained in
+Beside the four, off the path: **Models** and **Guide**. Every page carries a
+footer with **Privacy**, **License** and **Terms**, which open in place. The
+privacy notice names the one thing that ever leaves your machine, a Hugging Face
+fetch you ask for by name, and a test asserts no page carries an outbound
+reference of any kind.
+
+**Models**: everything you have trained in
 this directory, read back off the receipts, grouped into families with their
 [ancestry and diffs](#lineage-and-the-diff-between-two-runs). There is no separate database,
 because a receipt already records the data, config, code and environment behind

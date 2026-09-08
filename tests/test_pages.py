@@ -28,12 +28,12 @@ NODE = shutil.which("node")
 def pages(work_dir: Path) -> dict[str, str]:
     s = ui.Session(work_dir=work_dir)
     out = {
-        "data": ui.page_data(s),
         "plan": ui.page_plan(s),
         "preflight": ui.page_preflight(s),
         "run": ui.page_run(s),
         "result": ui.page_result(s),
         "models": ui.page_models(s),
+        "guide": ui.page_guide(s),
     }
     return out
 
@@ -104,12 +104,12 @@ def test_no_page_emits_a_doubled_brace_in_its_css(work):
 def test_the_drop_box_is_the_only_way_in(work):
     """One question, one answer.
 
-    Stage 1 has carried three intakes at various points: a tab strip, a path
-    field with a directory browser, and the box. Each one that stays is another
-    thing a person has to rule out before they can start. Only the box remains,
-    and nothing below it competes for the eye.
+    Data has carried three intakes at various points: a tab strip, a path field
+    with a directory browser, and the box. Each one that stays is another thing
+    a person has to rule out before they can start. Only the box remains, and
+    it is inside the Data square on Plan now.
     """
-    page = ui.page_data(ui.Session(work_dir=work))
+    page = ui.page_plan(ui.Session(work_dir=work))
 
     assert 'id="dropbox"' in page
     assert 'data-act="choose"' in page, "Choose a file"
@@ -200,3 +200,29 @@ def test_every_phase_a_finding_can_carry_has_a_title(work):
     declared = {getattr(F, name) for name in dir(F) if name.startswith("PHASE_")}
     missing = declared - set(ui.PHASE_TITLES)
     assert not missing, f"phases with no title, so their checks never render: {sorted(missing)}"
+
+
+def test_no_page_repeats_a_dom_id(work):
+    """Two elements with one id means getElementById returns the wrong one.
+
+    Data moving onto Plan put the dataset's output area next to the Output
+    folder field, both called "out". The dataset preview, its checks and its
+    errors would all have been written into a text input, silently.
+    """
+    from html.parser import HTMLParser
+
+    class Ids(HTMLParser):
+        def __init__(self, markup):
+            super().__init__()
+            self.seen = []
+            self.feed(markup)
+
+        def handle_starttag(self, tag, attrs):
+            found = dict(attrs).get("id")
+            if found:
+                self.seen.append(found)
+
+    for name, page in pages(work).items():
+        seen = Ids(page).seen
+        repeated = sorted({i for i in seen if seen.count(i) > 1})
+        assert not repeated, f"{name} repeats: {repeated}"

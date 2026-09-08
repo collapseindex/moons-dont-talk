@@ -20,6 +20,8 @@ check that would have caught it.
 from __future__ import annotations
 
 
+import html
+
 from .pixel_art import pixel_scene
 
 SCRIPT = r"""
@@ -281,17 +283,78 @@ def _js_string(text: str) -> str:
     return _json.dumps(text)
 
 
-def markup(dino_ok: bool, dino_note: str) -> str:
-    """One box. Drop something on it, or press one of the two buttons in it.
+def data_card(dataset: dict, dino_ok: bool, dino_note: str) -> str:
+    """The Data square: what is bound to this run, or the way to bind something.
 
-    There is no second way in. A path field and a directory browser sat under
-    this box and did what the box already does, so a person arriving at stage 1
-    had to read two answers to one question."""
-    return f"""<h1>Data</h1>
-<p class="lede">Exactly what trained it. The rows, the columns, the class balance and the
-checks they passed, kept as they were at the time so the rest of the record has something
-to point at.</p>
+    Two states, because the workflow has two shapes. An agent brings the data,
+    writes the config and hands the job over, and then the useful thing is a
+    summary of what it chose. Nobody has been here yet, and then the useful
+    thing is a way in. Showing the intake to somebody whose data is already
+    chosen is asking a question that has been answered.
+    """
+    if not dataset.get("ok"):
+        return ('<section class="setup-section setup-data setup-data-empty">'
+                + _card_head("data", "Data", "What trains it.")
+                + INTAKE + "</section>")
 
+    path = html.escape(str(dataset.get("path", "")))
+    rows = dataset.get("rows_seen")
+    exact = dataset.get("exact_count")
+    columns = [str(c) for c in (dataset.get("columns") or [])]
+    checks = dataset.get("checks") or []
+    worst = _worst(checks)
+    counts = {}
+    for c in checks:
+        counts[c.get("status", "NA")] = counts.get(c.get("status", "NA"), 0) + 1
+    tally = ", ".join(f"{n} {status.lower()}" for status, n in sorted(counts.items())
+                      if status in ("PASS", "WARN", "FAIL"))
+
+    # `distributions` puts the columns that look like labels first, so the first
+    # one is the balance worth showing in a square.
+    dists = dataset.get("distributions") or []
+    balance = ""
+    if dists:
+        d = dists[0]
+        values = d.get("values") or []
+        shown = " &middot; ".join(
+            f'{html.escape(str(v.get("value")))} {v.get("pct", 0):.0f}%' for v in values[:3])
+        more = int(d.get("distinct") or len(values))
+        balance = (f'<dd><span class="mono">{html.escape(str(d.get("column")))}</span> '
+                   + shown + (f" &middot; {more} classes" if more > 3 else "") + "</dd>")
+
+    return ('<section class="setup-section setup-data">'
+            + _card_head("data", "Data", "What trains it.")
+            + '<dl class="data-facts">'
+            + f'<dt>file</dt><dd class="mono">{path}</dd>'
+            + (f'<dt>rows</dt><dd>{rows:,}{"" if exact else " seen"}</dd>' if rows else "")
+            + (f'<dt>columns</dt><dd>{html.escape(", ".join(columns))}</dd>' if columns else "")
+            + (f"<dt>balance</dt>{balance}" if balance else "")
+            + (f'<dt>checks</dt><dd class="{worst}"><span class="dot"></span>{html.escape(tally)}</dd>'
+               if tally else "")
+            + "</dl>"
+            + '<div class="data-actions"><a href="#dataset-detail">See the rows &darr;</a>'
+            + '<button class="ghost" data-act="swap">Use different data</button></div>'
+            + "</section>")
+
+
+def _worst(checks: list) -> str:
+    """The loudest status among the checks, for the colour of one line."""
+    for status in ("FAIL", "WARN", "PASS"):
+        if any(c.get("status") == status for c in checks):
+            return status
+    return "NA"
+
+
+def _card_head(icon: str, title: str, note: str) -> str:
+    from .pages_setup import _heading
+
+    return _heading(icon, title, note)
+
+
+#: The way in, for a workspace nothing has been brought to yet. One box: a path
+#: field and a directory browser sat beside it once and answered the same
+#: question twice.
+INTAKE = f"""
 <div class="dropbox" id="dropbox">
   <div class="dropbox-in">
     {pixel_scene("dataset")}
@@ -320,7 +383,13 @@ to point at.</p>
   is: a file here.</p>
 </div>
 
-<div id="out" aria-live="polite"></div>"""
+"""
+
+#: Where the rows, the distribution, the checks and the editor land. It sits
+#: below the grid because it is the deepest surface in the app and does not fit
+#: in a square.
+DETAIL = '<div id="dataset-detail"><div id="out" aria-live="polite"></div></div>'
+
 
 
 CSS = """

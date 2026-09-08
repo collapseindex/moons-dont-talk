@@ -1,5 +1,35 @@
 # Changelog
 
+### v0.15.0 (2026-09-08)
+
+Data and Plan become one category, and the app grows a Guide and a footer.
+
+- **Data is a square on Plan, not a page.** The dataset and the config arrive
+  together as one job when an agent brings them, and the record model already
+  made a dataset snapshot part of a run rather than a sibling of one. Four
+  categories now: Plan, Preflight, Run, Result.
+- Plan is a 2x2 grid: **Data**, **Model**, **Training**, **Machine**. The budget
+  folds into Machine, which already held the rate, because the box and what it
+  costs are one thought and the limits are what you do about it. The output
+  folder moves to Training. Advanced settings stay in a drawer under the grid.
+- The Data square has two states: a summary of what is bound to the run (file,
+  rows, columns, class balance, checks) when there is one, and the drop box when
+  there is not. The rows, the editor and the dinostomp battery open below the
+  grid, because the deepest surface in the app does not fit in a square.
+- `/data` joins `/dataset`, `/setup`, `/training` and `/after` in redirecting.
+- Added a **Guide** page beside Models: the four categories, the three rules the
+  tool follows, writing a trainer, capabilities, what happens when a machine
+  writes the job, and how families and diffs work.
+- Added a footer on every page with **Privacy**, **License** and **Terms**,
+  opening in a dialog. The privacy notice names the single outbound request the
+  app can make and says there is no telemetry; a test asserts both that the
+  notice names it and that no page carries an outbound reference.
+- **Fixed:** the Output folder field was `id="out"` and so was the dataset's
+  output area. Putting them on one page made two elements share an id, so
+  `getElementById('out')` would have written the dataset preview, its checks and
+  its errors into a text input, silently. The field is `output_dir` now, and a
+  test asserts no page repeats a DOM id.
+
 ### v0.14.0 (2026-09-08)
 
 Respec step 4 of [docs/RESPEC.md](docs/RESPEC.md): the first optional `Trainer`

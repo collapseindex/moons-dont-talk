@@ -214,7 +214,10 @@ APP_CSS += r"""
 .setup-grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
 .setup-section { min-width:0; padding:26px; border:1px solid var(--rule);
   border-radius:14px; background:var(--panel); }
-.setup-model, .setup-advanced { grid-column:1 / -1; }
+/* Four squares: Data, Model, Training, Machine. Only the advanced block
+   spans, because it is a drawer rather than one of the four. */
+.setup-advanced { grid-column:1 / -1; }
+.setup-grid > .setup-section { display:flex; flex-direction:column; }
 .setup-heading { display:flex; align-items:center; gap:14px; margin-bottom:24px; }
 .setup-icon { display:grid; place-items:center; width:42px; height:42px; flex:none;
   border:1px solid var(--rule); border-radius:12px; background:var(--bg); color:var(--accent); }
@@ -242,13 +245,26 @@ APP_CSS += r"""
 .setup-field input, .setup-field select { min-height:46px; border-radius:8px; }
 .setup-field input:disabled { opacity:.5; }
 .setup-model > .note { margin:8px 0 22px; }
-.setup-dataset { display:flex; align-items:center; gap:10px; margin-top:24px; padding-top:18px;
-  border-top:1px solid var(--rule); }
-.setup-dataset > div { min-width:0; flex:1; overflow-wrap:anywhere; }
-.setup-dataset .note { margin:0; }
-.setup-dataset a { flex:none; font-size:12px; text-decoration:none; color:var(--accent); }
-.setup-dot { width:7px; height:7px; background:var(--ink3); border-radius:50%; flex:none; }
-.setup-budget { border-top:2px solid var(--accent); }
+/* The Data square. A summary when something is bound to the run, the intake
+   when nothing is, and the rows themselves below the grid because the deepest
+   surface in the app does not fit in a square. */
+.setup-data { border-top:2px solid var(--accent); }
+.data-facts { display:grid; grid-template-columns:auto 1fr; gap:10px 16px; margin:0;
+  font-size:13px; align-items:baseline; }
+.data-facts dt { color:var(--ink3); font-size:11px; text-transform:uppercase;
+  letter-spacing:.05em; }
+.data-facts dd { margin:0; min-width:0; overflow-wrap:anywhere; color:var(--ink); }
+.data-facts dd.PASS, .data-facts dd.WARN, .data-facts dd.FAIL { font-weight:600; }
+.data-actions { display:flex; align-items:center; justify-content:space-between; gap:12px;
+  margin-top:auto; padding-top:22px; }
+.data-actions a { color:var(--accent); font-size:13px; text-decoration:none; }
+.data-actions button { padding:8px 14px; font-size:13px; }
+.setup-data-empty .dropbox { margin:0; }
+.setup-data-empty .dropbox-h { font-size:17px; }
+.setup-data-empty .pixel-scene { width:96px; height:78px; margin-bottom:10px; }
+.setup-data-empty .pixel-float { width:58px; height:58px; left:19px; top:8px; }
+#dataset-detail:empty { display:none; }
+#dataset-detail { margin-top:28px; scroll-margin-top:24px; }
 .setup-advanced { padding:0; }
 .setup-advanced > summary { display:flex; gap:14px; align-items:center; cursor:pointer;
   list-style:none; padding:20px 26px; border-radius:14px; }
@@ -563,4 +579,43 @@ tr.family b { letter-spacing:-0.01em; }
               text-decoration:none; }
 .ghost-link:hover { background:var(--accent-soft); }
 @media (max-width:700px) { .diff-heads { grid-template-columns:1fr; } }
+"""
+
+APP_CSS += r"""
+/* The footer, and the three notices it opens. */
+.site-foot { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:12px 24px; margin-top:64px; padding-top:22px; border-top:1px solid var(--rule); }
+.foot-links { display:flex; flex-wrap:wrap; gap:4px; }
+button.linky { background:none; border:0; padding:6px 10px; color:var(--ink3);
+  font-size:12px; font-weight:500; cursor:pointer; border-radius:6px; }
+button.linky:hover { color:var(--accent); background:var(--accent-soft); }
+button.linky:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+dialog.notice { border:1px solid var(--rule); border-radius:16px; background:var(--panel);
+  color:var(--ink); padding:0; max-width:min(660px,92vw); width:100%; }
+dialog.notice::backdrop { background:#0009; }
+.notice-in { padding:30px 34px 26px; max-height:78vh; overflow-y:auto; }
+.notice-body h3 { font-family:Fredoka,ui-rounded,sans-serif; font-size:24px; margin:0 0 16px;
+  letter-spacing:-.03em; }
+.notice-body h3:focus-visible { outline:none; }
+.notice-body h4 { font-size:12px; text-transform:uppercase; letter-spacing:.07em;
+  color:var(--ink2); margin:24px 0 6px; }
+.notice-body p { color:var(--ink2); font-size:13.5px; line-height:1.65; margin:0 0 12px; }
+.notice-body b { color:var(--ink); }
+.notice-body code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12.5px;
+  background:var(--sky); padding:1px 5px; border-radius:4px; }
+.notice-in form { margin-top:24px; }
+/* The Guide. */
+.guide-grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:20px; }
+.guide-grid .panel { margin:0; padding:26px; border-radius:14px; }
+.guide-grid h2 { margin:0 0 14px; }
+.guide-grid p { color:var(--ink2); font-size:13.5px; line-height:1.65; }
+.guide-grid pre { background:var(--sky); padding:14px 16px; border-radius:8px; margin:0 0 12px; }
+.guide-list { margin:0; }
+.guide-list dt { font-size:13px; font-weight:600; color:var(--ink); margin-top:14px; }
+.guide-list dt:first-child { margin-top:0; }
+.guide-list dd { margin:4px 0 0; color:var(--ink2); font-size:13px; line-height:1.6; }
+@media (max-width:900px) {
+  .guide-grid { grid-template-columns:1fr; }
+  .site-foot { margin-top:44px; }
+}
 """

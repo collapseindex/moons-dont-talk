@@ -14,26 +14,51 @@ from moons_dont_talk.pages_setup import HELP_SCRIPT
 NODE = shutil.which("node")
 
 
+#: Tags with no closing tag, so they must not open a nesting level.
+VOID = {"input", "br", "img", "hr", "meta", "link", "source", "col"}
+
+
 class Elements(HTMLParser):
+    """Every element with an id, plus which of them are Plan's own settings.
+
+    Plan carries the dataset intake now, which has controls of its own: a
+    Hugging Face id, a row count, a hidden file picker. Those are a way in, not
+    settings, so the "every setting explains itself" contract is scoped to the
+    controls inside a `setup-field`, which is what `_field` renders.
+    """
+
     def __init__(self, markup):
         super().__init__()
         self.nodes = {}
         self.help_buttons = []
+        self.settings = set()
+        self._depth = 0
         self.feed(markup)
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if self._depth:
+            if tag not in VOID:
+                self._depth += 1
+        elif "setup-field" in (attrs.get("class") or "").split():
+            self._depth = 1
         if "id" in attrs:
             assert attrs["id"] not in self.nodes, "duplicate DOM id"
             self.nodes[attrs["id"]] = dict(attrs, tagName=tag.upper())
+            if self._depth and tag in ("input", "select"):
+                self.settings.add(attrs["id"])
         if attrs.get("class") == "field-help":
             self.help_buttons.append(attrs)
+
+    def handle_endtag(self, tag):
+        if self._depth and tag not in VOID:
+            self._depth -= 1
 
 
 def test_each_setting_has_named_help(tmp_path):
     elements = Elements(ui.page_plan(ui.Session(work_dir=tmp_path)))
-    fields = {key for key, node in elements.nodes.items()
-              if node["tagName"] in {"INPUT", "SELECT"} and key != "appearance"}
+    fields = elements.settings
+    assert fields, "the plan should have settings in it"
     assert len(elements.help_buttons) == len(fields)
     for key in fields:
         assert elements.nodes[key]["aria-describedby"] == f"help-{key}"

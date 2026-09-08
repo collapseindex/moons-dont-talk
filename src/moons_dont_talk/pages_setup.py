@@ -6,10 +6,11 @@ import html
 import json
 from typing import Any
 
-from .pixel_art import scene_card
 
 
 _ICONS = {
+    "data": '<path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Z"/>'
+            '<path d="M4 7v5c0 1.7 3.6 3 8 3s8-1.3 8-3V7M4 12v5c0 1.7 3.6 3 8 3s8-1.3 8-3v-5"/>',
     "model": '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
     "training": '<path d="M4 18V6m0 12h16M7 14l4-5 4 3 5-7"/>',
     "budget": '<path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6l-8-3Z"/>'
@@ -49,6 +50,8 @@ def _input(key: str, label: str, tip: str, value: Any, kind: str = "text") -> st
 
 
 def _model_section(c: dict, trainer: str, note: str, dataset: str, source: str) -> str:
+    """What the run starts from. The dataset used to be named here too, with a
+    link to another page; it is its own square now, next to this one."""
     model = c.get("model") or {}
     choices = {"hf": "Hugging Face", "local": "Local model", "api": "API endpoint",
                "none": "Build from scratch"}
@@ -66,8 +69,7 @@ def _model_section(c: dict, trainer: str, note: str, dataset: str, source: str) 
                      f'<select id="msource" data-fn-change="srcChanged">{options}</select>')
             + _input("model", "Model", "The repository ID, local path, or endpoint your trainer "
                      "uses. For Hugging Face, use the organization/model format.", model.get("name", ""))
-            + '</div><div class="setup-dataset"><span class="setup-dot"></span>'
-            + f'<div>{dataset}</div><a href="/data">Choose data →</a></div></section>')
+            + "</div></section>")
 
 
 def _training_section(c: dict) -> str:
@@ -88,6 +90,9 @@ def _training_section(c: dict) -> str:
                      "After a crash, work since the last complete checkpoint must be repeated. "
                      "A checkpoint still depends on your trainer saving the state it needs.",
                      train.get("checkpoint_every", 50), "number")
+            + _input("output_dir", "Output folder", "Folder for this job's checkpoints, telemetry, "
+                     "receipts, and dashboards. Use a separate folder for each experiment.",
+                     (c.get("train") or {}).get("output_dir", "runs/exp1"))
             + '</div></section>')
 
 
@@ -133,24 +138,14 @@ def _where_section(c: dict, detected: object) -> str:
             + _input("device_name", "Accelerator", "Optional label for what you expect, such as "
                      "A100-40GB. It is recorded on the receipt and never verified.",
                      env.get("device", ""))
+            + _input("hours", "Stop after · hours", "Maximum runtime in hours. The runner "
+                     "monitors elapsed time and stops at your limit. Leave empty for no time "
+                     "limit.", (c.get("requirements") or {}).get("max_hours", 4))
+            + _input("cost", "Stop at · USD", "Maximum computed run cost, from your rate and "
+                     "device count rather than a bill from your provider. A spend limit needs "
+                     "a rate. Leave empty for no spend limit.",
+                     (c.get("requirements") or {}).get("max_cost_usd", 20))
             + '</div>' + seen + '</section>')
-
-
-def _budget_section(c: dict) -> str:
-    req = c.get("requirements", {})
-    return ('<section class="setup-section setup-budget">'
-            + _heading("budget", "Keep it within budget", "The run stops when a declared limit is reached.")
-            + '<div class="setup-fields">'
-            + _input("hours", "Time limit · hours", "Maximum runtime in hours. The runner monitors "
-                     "elapsed time and stops at your limit. Leave empty for no time limit.",
-                     req.get("max_hours", 4))
-            + _input("cost", "Spend limit · USD", "Maximum computed run cost. It uses your hourly "
-                     "rate and device count, not a bill from your provider. A spend limit needs a "
-                     "rate. Leave empty for no spend limit.", req.get("max_cost_usd", 20))
-            + _input("out", "Output folder", "Folder for this job's checkpoints, telemetry, "
-                     "receipts, and dashboards. Use a separate folder for each experiment.",
-                     c.get("train", {}).get("output_dir", "runs/exp1"))
-            + '</div></section>')
 
 
 def _advanced_section(c: dict) -> str:
@@ -178,7 +173,7 @@ def _advanced_section(c: dict) -> str:
 
 
 def setup_form(c: dict, trainer: str, note: str, dataset: str, source: str,
-               detected_gpus: object = None) -> str:
+               detected_gpus: object = None, data_card: str = "") -> str:
     """Render grouped settings while retaining the config API's field IDs.
 
     Args:
@@ -190,18 +185,16 @@ def setup_form(c: dict, trainer: str, note: str, dataset: str, source: str,
         detected_gpus: GPUs visible on this machine, or None when nothing could
             count them. Shown beside the device field so a mismatch is visible
             while it is being typed rather than at preflight.
+        data_card: The Data square, rendered by pages_dataset.
     """
-    return ('<h1>Plan</h1><p class="lede">What was resolved, and why: the model, the pace, '
-            'the machine and the budget. Written here or handed over by an agent, it ends up in the '
-            'same place. A little <span class="inline-info">i</span> explains every setting.</p>'
-            + scene_card('setup', 'Tune your next experiment.', 'A starting model, a few deliberate choices, and room to explore.')
-            + '<div class="setup-grid">'
+    return ('<div class="setup-grid">'
+            + data_card
             + _model_section(c, trainer, note, dataset, source)
             + _training_section(c) + _where_section(c, detected_gpus)
-            + _budget_section(c) + _advanced_section(c)
-            + '</div><div class="setup-save"><div><strong>Ready for a preflight?</strong>'
-            '<p>Save your setup, then check it before training.</p></div>'
-            '<button data-fn="save">Save setup <span aria-hidden="true">→</span></button>'
+            + '</div>' + _advanced_section(c)
+            + '<div class="setup-save"><div><strong>Ready for a preflight?</strong>'
+            '<p>Save the plan, then check it before training.</p></div>'
+            '<button data-fn="save">Save the plan <span aria-hidden="true">→</span></button>'
             '<span id="saved" class="note" role="status" aria-live="polite"></span></div>'
             '<div id="preview"></div>')
 
