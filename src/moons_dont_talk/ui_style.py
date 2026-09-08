@@ -695,3 +695,27 @@ APP_CSS += r"""
 .row-note { display:block; margin-top:3px; font-size:12px; color:var(--ink3);
   white-space:normal; max-width:46ch; }
 """
+
+APP_CSS += r"""
+/* The run page: a ticker, a moon beside the graphs, and a terminal. */
+.ticker { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:1px;
+  background:var(--rule); border:1px solid var(--rule); border-radius:12px;
+  overflow:hidden; margin:0 0 20px; }
+.ticker:empty { display:none; }
+.ticker .kpi-value { font-size:22px; }
+.run-stage { display:grid; grid-template-columns:300px 1fr; gap:20px; align-items:stretch;
+  margin-bottom:20px; }
+.run-stage .moon-scene { min-height:0; border:1px solid var(--rule); border-radius:14px; }
+.run-charts { min-width:0; display:flex; flex-direction:column; justify-content:center;
+  gap:14px; border:1px solid var(--rule); border-radius:14px; background:var(--panel);
+  padding:18px; overflow-x:auto; }
+.run-charts:empty::after { content:"No loss reported yet."; color:var(--ink3);
+  font-size:13px; }
+.run-controls { display:flex; align-items:center; gap:16px; margin-top:20px; }
+button.danger { background:var(--fail); color:var(--bg); }
+button.danger[disabled] { opacity:.35; }
+@media (max-width:900px) {
+  .ticker { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .run-stage { grid-template-columns:1fr; }
+}
+"""

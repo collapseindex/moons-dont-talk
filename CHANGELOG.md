@@ -1,5 +1,28 @@
 # Changelog
 
+### v0.21.0 (2026-09-08)
+
+The run page becomes a ticker, two graphs and a terminal.
+
+- **The page attaches to a run it did not start.** The agent runs `mdt run` in a
+  terminal, so the browser has to be able to follow something it never launched.
+  Everything it needs was already on disk; the supervisor now writes its
+  decisions to a JSONL beside the trainer's telemetry, and `attach.py` reads
+  both back into a `RunResult`, which is the shape every renderer already takes.
+- **One control.** The Start button is gone: the agent starts runs. Stop works
+  for a run this process never launched by leaving a file where the supervisor
+  already looks, which costs it one stat per poll.
+- The page is a six-cell ticker (elapsed, cost, step, loss, gradient,
+  checkpoints), the moon, the charts, and a terminal. The terminal merges the
+  supervisor's decisions into the step stream in order, the way a shell shows
+  them, so nothing has to be joined up by timestamp across two panels.
+- The receipt, the verification, the checks, the checkpoint table and the
+  separate timeline are gone from the run page. They are about a run that is
+  over, so they live with the run in Models. **Verify moved with them** and now
+  works on any receipt in the workspace rather than only the last one.
+- Elapsed comes from the telemetry's own timestamps when there is no supervisor
+  record, because summing the step times leaves out everything between them.
+
 ### v0.20.0 (2026-09-08)
 
 - **Fixed: a re-run that trained nothing looked exactly like one that did.** A

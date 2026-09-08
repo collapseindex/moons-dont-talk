@@ -8,7 +8,7 @@
 
 **Moons don't talk. Receipts do.**
 
-<sub>v0.20.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
+<sub>v0.21.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
 
 A training run is a launch. Almost nobody runs the preflight, and almost
 nobody keeps the flight recorder either.
@@ -218,8 +218,8 @@ The browser does two things and nothing else:
 
 | | |
 |---|---|
-| **Run** | the run happening now: the moon, the loss, the gradient, a terminal that mirrors the steps as they go by, the checkpoints as they land, and every decision the supervisor made with the evidence behind it. When it stops, the receipt and what it cost land on the same page. |
-| **Models** | every run this workspace has done, read back off its receipts, grouped into families, with a diff between any two. |
+| **Run** | a ticker (elapsed, cost, step, loss, gradient, checkpoints), the moon, the graphs, and a terminal that mirrors the steps as they go by with the supervisor's decisions cut into them. It follows a run started in a terminal; the only control is **Stop**. |
+| **Models** | every run this workspace has done, read back off its receipts, grouped into families, with a diff between any two. The checks, the receipt and **Verify** live here, because they are about a run that is over. |
 
 Plus a **Guide**, and a footer with Privacy, License and Terms.
 

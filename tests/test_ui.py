@@ -70,6 +70,17 @@ def post(base: str, path: str, body: dict | None = None) -> dict:
         return json.loads(exc.read())
 
 
+def await_run(base: str, timeout: float = 120.0) -> dict:
+    """Poll the run status until it stops, the way the page does."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        st = json.loads(urllib.request.urlopen(base + "/api/train/status", timeout=30).read())
+        if st["done"]:
+            return st
+        time.sleep(0.25)
+    raise AssertionError("the run never finished")
+
+
 def await_gate(base: str, timeout: float = 120.0) -> dict:
     """The gate runs on a thread now, because the full one launches a trainer."""
     deadline = time.time() + timeout
@@ -270,27 +281,39 @@ def test_a_running_job_can_be_stopped_and_keeps_its_checkpoint(app):
     from moons_dont_talk.run import latest_checkpoint_dir
     found = latest_checkpoint_dir(tmp / "runs" / "t" / "mdt" / "run" / "ckpt")
     assert found is not None, "stopping should leave the last checkpoint behind"
-    assert "stopped by request" in get(base, "/after")
+    from moons_dont_talk import registry
+
+    stopped = registry.scan(tmp)[0]
+    assert "stopped" in get(base, f"/models/{stopped.receipt_id}")
 
 
-def test_the_training_page_draws_the_curve_and_lists_checkpoints(app):
+def test_the_run_page_reports_the_numbers_worth_watching(app):
+    """Clock, money, step, loss, gradient, checkpoints, and the stream.
+
+    Everything else about a run is about a run that is over, and lives with the
+    run in Models.
+    """
     base, tmp = app
     post(base, "/api/config", {
         "trainer": "trainers_for_tests:Counter", "max_steps": 20, "batch": 1,
-        "checkpoint_every": 5, "output_dir": "runs/t",
-        "params": '{"batches_per_epoch": 10}',
+        "checkpoint_every": 5, "output_dir": "runs/t", "params": '{"batches_per_epoch": 10}',
+        "gpu_hourly_usd": "2.0",
     })
-    post(base, "/api/train")
-    for _ in range(200):
-        st = json.loads(get(base, "/api/train/status"))
-        if st["done"]:
-            break
-        time.sleep(0.25)
+    assert post(base, "/api/train")["ok"]
+    st = await_run(base)
 
-    assert "<svg" in st["charts"], "the loss curve should be drawn during and after the run"
+    assert st["done"] and st["error"] is None
+    for label in ("Elapsed", "Cost", "Step", "Loss", "Gradient", "Checkpoints"):
+        assert label in st["ticker"], f"{label} is not on the ticker"
+
+    assert "<svg" in st["charts"], "the loss curve should be drawn"
     assert "polyline" in st["charts"]
-    assert "step-20" in st["checkpoints"]
-    assert "complete" in st["checkpoints"]
+
+    # the terminal carries the trainer's steps and the supervisor's decisions,
+    # in one stream, the way a shell shows them
+    assert "step " in st["stream"] and "loss " in st["stream"]
+    assert "[mdt]" in st["stream"], "the supervisor's lines are cut into it"
+    assert "Gate cleared" in st["stream"]
 
 
 def test_the_gate_says_so_when_there_is_no_config_yet(app):
@@ -300,39 +323,35 @@ def test_the_gate_says_so_when_there_is_no_config_yet(app):
     assert "no config" in r["error"]
 
 
-def test_a_run_starts_finishes_and_the_after_page_shows_the_receipt(app):
+def test_a_finished_run_is_read_in_models_not_on_the_run_page(app):
+    """The run page is for a run that is happening.
+
+    A finished run's checks, receipt and verification are things you read
+    afterwards, deliberately, so they live with the run in Models.
+    """
     base, tmp = app
     post(base, "/api/config", {
         "trainer": "trainers_for_tests:Counter", "max_steps": 20, "batch": 1,
-        "checkpoint_every": 5, "output_dir": "runs/t", "dataset": "train.jsonl",
-        "params": '{"batches_per_epoch": 10}',
+        "checkpoint_every": 5, "output_dir": "runs/t", "params": '{"batches_per_epoch": 10}',
     })
     assert post(base, "/api/train")["ok"]
-
-    for _ in range(200):
-        status = json.loads(get(base, "/api/train/status"))
-        if status["done"]:
-            break
-        time.sleep(0.25)
-    else:
-        pytest.fail("the run never finished")
-
+    status = await_run(base)
     assert status["error"] is None, status["error"]
-    assert "<svg" in status["hero"], "the moon should be on the training page"
 
-    after = get(base, "/after")
-    assert "run-completed" in after
-    assert "20" in after
-    assert "Verify the receipt" in after, "the after page should offer to verify"
-    assert "step-20" in after, "the after page should list what was actually saved"
-    assert "Score it on held-out data" in after, (
-        "the page must not let a green run read as a good model"
+    run_page = get(base, "/run")
+    for gone in ("Verify the receipt", "Open the dashboard", "Every check"):
+        assert gone not in run_page, f"{gone} is still on the run page"
+
+    from moons_dont_talk import registry
+
+    model = registry.scan(tmp)[0]
+    detail = get(base, f"/models/{model.receipt_id}")
+    assert "run-completed" in detail
+    assert "checkpoint(s)" in detail and "newest at step 20" in detail, (
+        "what was actually saved"
     )
-
-    # and the button's endpoint actually re-derives the receipt
-    v = post(base, "/api/verify")
-    assert v["ok"], v
-    assert v["status"] == "VALID", f"a receipt written moments ago should verify: {v}"
+    assert "Verify this receipt" in detail
+    assert "describe runs, not quality" in get(base, "/models")
 
 
 def test_class_distribution_is_counted_over_the_whole_file(app):

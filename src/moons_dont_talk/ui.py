@@ -622,54 +622,6 @@ def event_timeline(events: list[dict[str, Any]], empty: str) -> str:
     return f'<div class="timeline">{"".join(rows)}</div>'
 
 
-STREAM_LINES = 200
-
-
-def stream_lines(r: Any, target: Optional[int] = None) -> str:
-    """One line per step, the way it reads in a terminal.
-
-    The activity panel carries the supervisor's own lines. This is the other
-    half: what the trainer reported, step by step, so watching a run in a
-    browser shows the same thing as watching it in a shell.
-    """
-    rows = list(getattr(r, "stream", None) or [])
-    if not rows:
-        return ""
-    width = len(f"{max((x.get('step') or 0) for x in rows):,}")
-    out = []
-    for x in rows[-STREAM_LINES:]:
-        step = x.get("step")
-        line = f"step {step:>{width},}" + (f"/{target:,}" if target else "")
-        if isinstance(x.get("epoch"), int):
-            line += f"  epoch {x['epoch']}"
-            if isinstance(x.get("batch"), int):
-                line += f":{x['batch']}"
-        loss = x.get("loss")
-        line += f"  loss {loss:.4f}" if isinstance(loss, float) else "  loss     ?"
-        extra = x.get("extra") or {}
-        for key in ("grad_norm", "lr"):
-            v = extra.get(key)
-            if isinstance(v, (int, float)):
-                line += f"  {key} {float(v):.4g}"
-        for key, v in sorted(extra.items()):
-            if key not in ("grad_norm", "lr") and isinstance(v, (int, float)):
-                line += f"  {key} {float(v):.4g}"
-        st = x.get("step_time_s")
-        if isinstance(st, (int, float)) and st > 0:
-            if st >= 1:
-                line += f"  {st:.2f} s/it"
-            elif st >= 1e-3:
-                line += f"  {1.0 / st:.1f} it/s"
-            else:
-                # a step too fast to have a useful rate; the time is the fact
-                line += f"  {st * 1e6:,.0f} us/it"
-        mem = x.get("mem_peak_mb")
-        if isinstance(mem, (int, float)) and mem:
-            line += f"  {mem:,.0f} MB"
-        out.append(line)
-    return html.escape("\n".join(out))
-
-
 #: How many recent steps the gradient is judged against. Its own recent median,
 #: because there is no universal "large" gradient norm.
 GRAD_WINDOW = 30
@@ -720,6 +672,99 @@ def run_health(r: Any, cfg: Any = None) -> dict[str, Any]:
     return {"state": "ok", "why": "", "detail": "loss and gradient are inside the envelope"}
 
 
+def ticker(r: Any, running: bool) -> str:
+    """The six numbers worth watching while something is training.
+
+    The clock, the money, where it is, and the two series that say whether it
+    is going wrong. Everything else about a run is about a run that is over.
+    """
+    if r is None:
+        return ""
+    steps = getattr(r, "steps_done", 0) or 0
+    target = getattr(r, "target_steps", None)
+    curve = r.curve() if hasattr(r, "curve") else []
+    loss = curve[-1][1] if curve else None
+    grads = (getattr(r, "metrics", None) or {}).get("grad_norm") or []
+    grad = grads[-1][1] if grads else None
+    cost = getattr(r, "cost_usd", None)
+    epoch = getattr(r, "epoch", 0)
+
+    first = curve[0][1] if curve else None
+    moved = ""
+    if isinstance(loss, float) and isinstance(first, float) and first:
+        moved = f"{(loss - first) / first * 100:+.0f}% from the first step"
+
+    return (
+        _kpi("Elapsed", _duration(getattr(r, "wall_s", 0.0) or 0.0),
+             "still going" if running else "")
+        + _kpi("Cost", f"${cost:,.2f}" if cost is not None else "—",
+               "" if cost is not None else "no rate given")
+        + _kpi("Step", f"{steps:,}" + (f" / {target:,}" if target else ""),
+               f"epoch {epoch}" if epoch else "")
+        + _kpi("Loss", _fmt(loss) if loss is not None else "—", moved)
+        + _kpi("Gradient", _fmt(grad) if grad is not None else "—",
+               "" if grad is not None else "not reported")
+        + _kpi("Checkpoints", f"{len(set(getattr(r, 'checkpoints', []) or []))}")
+    )
+
+
+def terminal_lines(r: Any, target: Optional[int] = None) -> str:
+    """The step stream with the supervisor's decisions cut into it, in order.
+
+    A terminal shows one thing: what happened next. Splitting the trainer's
+    steps from the supervisor's decisions into two panels makes a reader join
+    them up by timestamp, which is work a merge does once, here.
+    """
+    steps = list(getattr(r, "stream", None) or [])
+    events = sorted(
+        ((e.step or 0, e) for e in (getattr(r, "events", None) or [])
+         if e.kind not in ("checkpoint",)),
+        key=lambda pair: (pair[0], pair[1].at_s),
+    )
+    if not steps and not events:
+        return ""
+
+    width = len(f"{max([x.get('step') or 0 for x in steps] + [1]):,}")
+    out: list[str] = []
+    pending = list(events)
+
+    def flush(up_to: Optional[int]) -> None:
+        while pending and (up_to is None or pending[0][0] <= up_to):
+            _at, e = pending.pop(0)
+            mark = {"warn": "!", "fail": "x"}.get(e.level, " ")
+            out.append(f"[mdt]{mark} {e.summary}")
+
+    for x in steps:
+        step = x.get("step")
+        flush(step if isinstance(step, int) else None)
+        line = f"step {step:>{width},}" + (f"/{target:,}" if target else "")
+        if isinstance(x.get("epoch"), int):
+            line += f"  epoch {x['epoch']}"
+            if isinstance(x.get("batch"), int):
+                line += f":{x['batch']}"
+        loss = x.get("loss")
+        line += f"  loss {loss:.4f}" if isinstance(loss, float) else "  loss     ?"
+        extra = x.get("extra") or {}
+        for key in ("grad_norm", "lr"):
+            v = extra.get(key)
+            if isinstance(v, (int, float)):
+                line += f"  {key} {float(v):.4g}"
+        for key, v in sorted(extra.items()):
+            if key not in ("grad_norm", "lr") and isinstance(v, (int, float)):
+                line += f"  {key} {float(v):.4g}"
+        st = x.get("step_time_s")
+        if isinstance(st, (int, float)) and st > 0:
+            if st >= 1:
+                line += f"  {st:.2f} s/it"
+            elif st >= 1e-3:
+                line += f"  {1.0 / st:.1f} it/s"
+            else:
+                line += f"  {st * 1e6:,.0f} us/it"
+        out.append(line)
+    flush(None)
+    return "\n".join(out)
+
+
 def page_run(s: Session) -> str:
     """The one page a browser is for: the run, while and after it happens.
 
@@ -730,7 +775,7 @@ def page_run(s: Session) -> str:
         st = approval_status(s.config_path)
         if st.blocks_run:
             return layout("run", review_block(s, st), s)
-    return layout("run", TRAINING_INTRO + run_outcome(s)
+    return layout("run", TRAINING_INTRO
                   + "<script>" + TRAINING_SCRIPT + "</script>", s)
 
 
@@ -761,150 +806,6 @@ def _per_step(seconds: float) -> str:
     if seconds >= 1e-3:
         return f"{seconds * 1000:.0f} ms"
     return f"{seconds * 1e6:,.0f} us"
-
-
-def run_outcome(s: Session) -> str:
-    """What the finished run produced, under the live view that produced it.
-
-    This was its own page. A run that had stopped said "the record is ready to
-    inspect" and offered a link to somewhere else showing the same run with the
-    receipt attached, which is one thing wearing two URLs.
-    """
-    r = s.run_result
-    if r is None:
-        return ""
-
-    summ = r.summary()
-    rec = r.receipt or {}
-    findings = r.gate_findings + r.findings
-    failed = [f for f in findings if f.status == "FAIL"]
-    warned = [f for f in findings if f.status == "WARN"]
-
-    rows = "".join(
-        f'<tr><td class="st {f.status}"><span class="dot"></span>{f.status}</td>'
-        f'<td class="mono">{html.escape(f.check_id)}</td><td>{html.escape(f.detail)}</td></tr>'
-        for f in findings
-    )
-
-    # what it cost, as three numbers rather than a sentence
-    # A run that launched nothing has no per-step time and no cost, and saying
-    # "0.00 h" for it is a number pretending to be a measurement.
-    trained = bool(r.attempts)
-    wall = summ["wall_s"]
-    per_step = (wall / summ["steps_reached"]) if (trained and summ["steps_reached"]) else 0.0
-    cost = summ.get("cost_usd")
-    econ = "".join([
-        _kpi("Wall time", _duration(wall) if trained else "none"),
-        _kpi("Per step", _per_step(per_step) if trained else "—"),
-        (_kpi("Cost", f"${cost:,.2f}") if cost is not None else
-         _kpi("Cost", "not estimated", "no economics.gpu_hourly_usd was given")),
-        _kpi("Attempts", str(len(r.attempts)),
-             f"{len(r.attempts) - 1} restart(s)" if len(r.attempts) > 1 else
-             "nothing was launched" if not trained else ""),
-    ])
-
-    # checkpoints, read off the disk
-    ck_html = ""
-    try:
-        from .config import load_config
-        cks = checkpoints_on_disk(load_config(s.config_path))
-    except Exception:
-        cks = []
-    if cks:
-        crows = "".join(
-            f'<tr><td class="mono">{c["name"]}</td><td>{c["bytes"] / 1e6:.1f} MB</td>'
-            f'<td class="mono">{html.escape(c["files"])}</td>'
-            f'<td class="st {"PASS" if c["complete"] else "WARN"}"><span class="dot"></span>'
-            f'{"complete" if c["complete"] else "unfinished"}</td></tr>'
-            for c in cks
-        )
-        total = sum(c["bytes"] for c in cks) / 1e6
-        ck_html = (
-            f"<h2>Checkpoints ({len(cks)}, {total:.1f} MB)</h2><div class=\"panel\">"
-            f"<table><thead><tr><th>step</th><th>size</th><th>files</th><th></th></tr></thead>"
-            f"<tbody>{crows}</tbody></table>"
-            f'<p class="note">The newest complete one is what a resume would use. '
-            f'"unfinished" means the state file is missing, so that save did not complete '
-            f"and mdt will skip it.</p></div>"
-        )
-
-    if not r.attempts:
-        verdict_line = (
-            '<b class="WARN">Nothing was trained.</b> The checkpoint was already at the '
-            'target step, so this launched no trainer and produced no new weights. '
-            'Raise <span class="mono">train.max_steps</span> or clear the checkpoint '
-            'directory to train further.'
-        )
-    else:
-        verdict_line = (
-            f'<b class="FAIL">{len(failed)} check(s) failed.</b> The run is on the record either way.'
-            if failed else
-            f'<b class="WARN">{len(warned)} warning(s).</b> Read them before trusting the result.'
-            if warned else
-            '<b class="PASS">Everything passed.</b> Which is a statement about the run, not the model.'
-        )
-
-    dash = ('<a href="/dashboard" target="_blank"><button>Open the dashboard</button></a>'
-            if r.dashboard_path else "")
-    # The receipt keeps the events, so this reads the same after a restart of
-    # the app as it did while the run was going.
-    timeline = event_timeline(
-        summ.get("events") or [],
-        "This run predates the timeline, so its decisions were only ever logged.",
-    )
-
-    # No second hero. The moon at the top of this page already says how many
-    # steps of how many, and repeating it is the page arguing with itself.
-    inner = f"""<div class="after-metrics">{econ}</div>
-<p class="note verdict-line">{verdict_line}</p>
-
-<h2>Your receipt</h2>
-<div class="panel receipt-panel">
-  <p>Receipt <span class="mono">{html.escape(str(rec.get("receipt_id", "none")))}</span>,
-  bound to your data, config, code and environment.
-  {"Verifying re-derives all four and reports which one moved." if rec else ""}</p>
-  <p>{dash}
-  <button class="ghost" data-fn="verify" style="margin-left:8px">Verify the receipt</button></p>
-  <div id="ver"></div>
-</div>
-
-{ck_html}
-
-<h2>What the supervisor did, and why</h2>
-{timeline}
-
-<h2>Every check, from preflight through the run</h2>
-<div class="panel"><table><tbody>{rows}</tbody></table></div>
-
-<h2>Where to go next</h2>
-<div class="after-next note">
-  <p><b>Score it on held-out data.</b> Falling loss means the optimizer worked, not that the
-  model learned what you wanted. Nothing on this page is evidence of quality, and the receipt
-  does not claim to be.</p>
-  <p><b>The checkpoint is the artifact.</b> The newest complete one above is what you serve or
-  evaluate; the dashboard and the receipt describe how it came to exist.</p>
-  <p><b>If you change anything and run again</b>, the new receipt will disagree with this one
-  field by field, which is the point of having them.</p>
-</div>
-<script>
-window.verify = async function () {{
-  const out = document.getElementById('ver');
-  out.innerHTML = '<p class="note">re-deriving…</p>';
-  const j = await (await fetch('/api/verify', {{method:'POST'}})).json();
-  if (!j.ok) {{ out.innerHTML = '<div class="err">' + j.error + '</div>'; return; }}
-  let cls = j.status === 'VALID' ? 'PASS' : (j.status === 'STALE' ? 'WARN' : 'FAIL');
-  let h = '<p><b class="' + cls + '">' + j.status + '</b> &middot; ' + j.tail + '</p>';
-  if (j.reasons.length) {{
-    h += '<ul class="note">';
-    for (const r of j.reasons) h += '<li>' + r + '</li>';
-    h += '</ul>';
-  }}
-  out.innerHTML = h;
-}}
-</script>"""
-    return ('<h2 class="outcome-head">The outcome</h2>'
-            '<p class="lede">What it cost, and the evidence to check it.</p>'
-            + '<div class="after-report">' + inner + "</div>")
 
 
 def _fmt(v: Any, digits: int = 4) -> str:
@@ -1287,9 +1188,28 @@ def page_model(s: Session, receipt_id: str) -> str:
 {met}
 {ck}
 <h2>What it is bound to</h2><div class="panel"><table class="kv"><tbody>{fps}</tbody></table>
-<p class="note">Verify from Result while a run is loaded, or
-<span class="mono">mdt verify {html.escape(str(m.path))}</span>.</p></div>
-<h2>Every check</h2><div class="panel"><table><tbody>{checks}</tbody></table></div>"""
+<p><button data-fn="verify" data-arg="{html.escape(m.receipt_id)}">Verify this receipt</button>
+<span class="note" style="margin-left:10px">re-derives the data, config, code and
+environment and reports which one moved</span></p>
+<div id="verified"></div>
+<p class="note">Or <span class="mono">mdt verify {html.escape(str(m.path))}</span>.</p></div>
+<h2>Every check</h2><div class="panel"><table><tbody>{checks}</tbody></table></div>
+<script>
+window.verify = async function (id) {{
+  const out = document.getElementById('verified');
+  out.innerHTML = '<p class="note">re-deriving…</p>';
+  const r = await fetch('/api/verify', {{method: 'POST',
+      headers: {{'content-type': 'application/json'}},
+      body: JSON.stringify({{receipt_id: id}})}});
+  const j = await r.json();
+  if (!j.ok) {{ out.innerHTML = '<div class="err">' + j.error + '</div>'; return; }}
+  let h = '<div class="panel"><p><b class="' + (j.state === 'VALID' ? 'PASS' : 'FAIL')
+    + '">' + j.state + '</b> &middot; ' + j.detail + '</p>';
+  if (j.moved && j.moved.length)
+    h += '<p class="note">moved: ' + j.moved.join(', ') + '</p>';
+  out.innerHTML = h + '</div>';
+}}
+</script>"""
     return layout("models", body, s)
 
 
@@ -1565,12 +1485,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_out(self.start_gate(s, bool(self.read_json().get("full"))))
 
             if path == "/api/verify":
-                r = s.run_result
-                if r is None or not r.receipt_path:
-                    return self.json_out({"ok": False, "error": "no receipt to verify yet"}, 400)
                 from .receipt import INVALID, STALE, TAMPERED, VALID, verify_receipt
+                from .registry import scan
 
-                res = verify_receipt(r.receipt_path)
+                wanted = str(self.read_json().get("receipt_id", "")).strip()
+                target = None
+                if wanted:
+                    target = next((m.path for m in scan(s.work_dir, runs_only=False)
+                                   if m.receipt_id == wanted), None)
+                elif s.run_result is not None:
+                    target = s.run_result.receipt_path
+                if target is None:
+                    return self.json_out({"ok": False, "error": "no such receipt"}, 400)
+
+                res = verify_receipt(target)
                 tail = {
                     VALID: "nothing bound to this receipt has changed.",
                     STALE: "only the Python environment moved; re-run the gate to be sure.",
@@ -1581,8 +1509,14 @@ class Handler(BaseHTTPRequestHandler):
                                       "reasons": res.reasons})
 
             if path == "/api/train/stop":
+                # Two ways to stop, because there are two ways a run gets
+                # started. A run this app launched has a flag it polls; one
+                # started in a terminal gets a file left where it will look.
+                from .attach import request_stop
+
                 s.stop_flag = True
-                return self.json_out({"ok": True})
+                asked = request_stop(s.work_dir)
+                return self.json_out({"ok": True, "asked_on_disk": asked})
 
             if path == "/api/train":
                 return self.json_out(self.start_run(s))
@@ -1719,44 +1653,49 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def train_status(self, s: Session) -> dict[str, Any]:
+        """What is happening, from whichever record of it exists.
+
+        The agent starts runs in a terminal, so most of the time this is a run
+        the app never launched. Everything it needs is on disk: the trainer's
+        telemetry and the supervisor's decisions beside it. A run this process
+        did start is still preferred, because its object is live and the files
+        lag it by a poll.
+        """
+        from .attach import attach
+
         alive = s.run_thread is not None and s.run_thread.is_alive()
         r = s.run_result
-        hero = ""
-        if r is not None or alive:
-            done = getattr(r, "steps_done", 0) if r else 0
-            target = getattr(r, "target_steps", None) if r else None
-            # while the thread runs the result object does not exist yet, so read
-            # the progress the supervisor has been printing instead of guessing
-            for line in reversed(s.run_lines):
-                if "step " in line and "/" in line:
-                    try:
-                        frag = line.split("step ", 1)[1].split()[0]
-                        a, _, b = frag.partition("/")
-                        done = int(a.replace(",", ""))
-                        target = int(b.replace(",", "")) or target
-                    except (ValueError, IndexError):
-                        pass
-                    break
-            pct = (done / target) if target else 0.0
-            hero = (f'<div class="hero">{stars(5, 24)}{moon_svg(pct, alive)}'
-                    f'<div><div class="big">{done:,}{f" / {target:,}" if target else ""}</div>'
-                    f'<p class="note">{"running" if alive else "finished"}</p>'
-                    f'{f"<div class=bar><span style=width:{min(100.0, pct * 100):.1f}%></span></div>" if target else ""}'
-                    f"</div></div>")
+        running = alive
+        error = s.run_error
+        watching = "this app"
+
+        if r is None and not alive:
+            found = attach(s.work_dir)
+            if found:
+                r, running, error = found["result"], found["running"], found["error"]
+                watching = "a run started elsewhere"
+
+        done = (r is not None or error is not None) and not running
+        label = ("IN ORBIT" if running else
+                 "RUN ENDED" if done else "NOTHING RUNNING")
+        if running:
+            hint = f"Following {watching}. It stops after the current step."
+        elif done:
+            hint = error and f"Ended with an error: {error}" or \
+                "Ended. The record is in Models."
+        else:
+            hint = "Nothing to watch. Start one with mdt run."
+
         return {
-            "lines": s.run_lines[-40:],
-            "running": alive,
-            "done": not alive and (r is not None or s.run_error is not None),
-            "error": s.run_error,
-            "hero": hero,
+            "running": running,
+            "done": done,
+            "error": error,
+            "label": label,
+            "hint": hint,
+            "ticker": ticker(r, running),
             "charts": self.live_charts(r),
-            "checkpoints": self.live_checkpoints(s),
-            "stream": stream_lines(r, getattr(r, "target_steps", None)),
+            "stream": terminal_lines(r, getattr(r, "target_steps", None)) if r else "",
             "health": run_health(r, self.loaded_config(s)),
-            "events": event_timeline(
-                [e.to_dict() for e in s.run_events],
-                "Nothing yet. Every decision the supervisor makes lands here as it happens.",
-            ),
         }
 
     def live_charts(self, r: Any) -> str:

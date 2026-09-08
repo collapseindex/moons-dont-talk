@@ -54,6 +54,10 @@ STATE_FILE = ".mdt_checkpoint.json"
 #: How many step lines the run page keeps. It shows the tail of a run, and
 #: holding a hundred thousand rows to display forty is a leak with a view.
 STREAM_KEEP = 400
+#: Touch this file in a run's work directory and the run stops at the next poll,
+#: the same way a blown budget stops it. It is how the browser stops a run that
+#: was started in a terminal.
+STOP_FILE = ".mdt_stop"
 POLL_S = 0.5
 STDERR_TAIL_CHARS = 4000
 
@@ -311,6 +315,8 @@ def run_training(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     result = RunResult(target_steps=cfg.train.max_steps)
+    stop_file = work / STOP_FILE
+    stop_file.unlink(missing_ok=True)
     t_events = time.perf_counter()
     wall_start = time.time()
 
@@ -330,6 +336,14 @@ def run_training(
                    step if step is not None else (result.steps_done or None),
                    level, evidence)
         result.events.append(ev)
+        # Beside the telemetry, so anything watching this run from outside the
+        # process can read the supervisor's decisions too, not only the
+        # trainer's steps.
+        try:
+            with events_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(ev.to_dict(), sort_keys=True) + "\n")
+        except OSError:
+            pass
         if on_event is not None:
             on_event(ev)
 
@@ -339,6 +353,7 @@ def run_training(
         return (ts - wall_start) if isinstance(ts, (int, float)) else None
 
     tele = work / f"{stamp}_run.jsonl"
+    events_path = work / f"{stamp}_events.jsonl"
     result.telemetry_path = str(tele)
     log_path = work / f"{stamp}_run.log"
     dash_path = work / f"{stamp}_dashboard.html"
@@ -517,6 +532,11 @@ def run_training(
 
             if stopped is None and should_stop is not None and should_stop():
                 stopped = "asked to stop"
+            if stopped is None and stop_file.exists():
+                # Written by whatever is watching. The supervisor polls anyway,
+                # so this costs one stat per poll and lets a browser stop a run
+                # it never started.
+                stopped = "asked to stop"
 
             elapsed_h = (time.perf_counter() - t_run) / 3600.0
             cost = elapsed_h * rate * devices if rate is not None else None
@@ -669,6 +689,7 @@ def run_training(
         say(f"[run] attempt {attempt_index} {why}; waiting {wait:.0f}s, then resuming from {found[1].name}")
         time.sleep(wait)
 
+    stop_file.unlink(missing_ok=True)
     result.wall_s = time.perf_counter() - t_run
     record("finished",
            f"Run ended at step {result.steps_done}"

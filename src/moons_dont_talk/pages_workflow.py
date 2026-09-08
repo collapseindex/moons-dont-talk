@@ -1,43 +1,21 @@
-"""Local workflow surfaces and the persistent training moon companion."""
+"""The run page: a ticker, two graphs, a terminal, and one button.
 
-from .pixel_art import PIXEL_STAR, feature_scene
+This is the only page a browser is for while something is training, so it holds
+only what you would actually watch: the clock, the money, the step, the loss,
+the gradient, and the stream going by. Checks, receipts and verification are
+about a run that is over, and they live with the run in Models.
 
-PREFLIGHT_INTRO = """
-<h1>Preflight</h1>
-<p class="lede">What was proved, and what could not be. A check that had no way to
-run says so rather than passing, so what is here is evidence and the gaps are named.</p>
-<div class="flight-options">
-  <section class="flight-option">
-    <span class="flight-symbol" aria-hidden="true">⌕</span>
-    <span class="flight-tag">READ &amp; CHECK</span>
-    <h2>Check the plan</h2>
-    <p>A quick look at your data, configuration, and machine.</p>
-    <ul><li>Dataset and config checks</li><li>Machine readiness</li><li>No trainer launched</li></ul>
-    <button class="ghost" data-fn="gate" data-arg="">Run quick pass <span aria-hidden="true">→</span></button>
-  </section>
-  <section class="flight-option flight-full">
-    <span class="flight-symbol" aria-hidden="true">✦</span>
-    <span class="flight-tag">RUN &amp; PROVE</span>
-    <h2>Prove it can run</h2>
-    <p>A small rehearsal on the hardware you will actually use.</p>
-    <ul><li>Real training steps and telemetry</li><li>Checkpoint restore in a fresh process</li><li>Cost projection and a gate receipt</li></ul>
-    <button data-fn="gate" data-arg="full">Run full gate <span aria-hidden="true">→</span></button>
-  </section>
-</div>
-<div class="workflow-status"><span class="setup-dot" aria-hidden="true"></span>
-  <span id="hint" role="status">Uses your saved setup. The full gate launches your trainer.</span>
-  <a href="/plan">Edit setup</a></div>
-<div id="out"></div>
+There is one control. The agent starts the run in a terminal; the only thing
+left to decide from here is whether to stop it.
 """
 
-PREFLIGHT_INTRO = (PREFLIGHT_INTRO
-    .replace('<span class="flight-symbol" aria-hidden="true">⌕</span>', feature_scene("check"))
-    .replace('<span class="flight-symbol" aria-hidden="true">✦</span>', feature_scene("prove")))
+from .pixel_art import PIXEL_STAR
 
-# This decoration stays mounted while status HTML updates, so polling cannot
-# restart its animation. Actual progress continues to use the shared phase moon.
-MOON_COMPANION = """
-<div class="moon-scene" id="moon-scene" data-state="idle">
+#: The moon, which is the progress bar, the logo and the instability warning at
+#: once. It stays mounted while everything around it is replaced, so polling
+#: cannot restart its animation.
+MOON = """
+<div class="moon-scene" id="moon-scene" data-state="idle" data-health="unknown">
   <div class="orbit-art" aria-hidden="true">
     <span class="pixel-star star-one">✦</span><span class="pixel-star star-two">+</span>
     <span class="pixel-star star-three">✧</span><span class="pixel-star star-four">+</span>
@@ -51,153 +29,96 @@ MOON_COMPANION = """
     </svg>
     <span class="moon-shadow"></span>
   </div>
-  <div class="scene-caption"><span class="flight-tag" id="scene-label">STANDING BY</span>
-    <p id="scene-note">One small run. Every step on the record.</p>
+  <div class="scene-caption"><span class="flight-tag" id="scene-label">NOTHING RUNNING</span>
     <p class="moon-why" id="moon-why" role="status" aria-live="polite"></p></div>
 </div>
 """
 
-MOON_COMPANION = (MOON_COMPANION.replace('>✦</span>', '>' + PIXEL_STAR + '</span>')
-                  .replace('>✧</span>', '>' + PIXEL_STAR + '</span>')
-                  .replace('>+</span>', '>' + PIXEL_STAR + '</span>'))
+MOON = (MOON.replace(">✦</span>", ">" + PIXEL_STAR + "</span>")
+        .replace(">✧</span>", ">" + PIXEL_STAR + "</span>")
+        .replace(">+</span>", ">" + PIXEL_STAR + "</span>"))
 
 TRAINING_INTRO = """
-<h1>Run</h1>
-<p class="lede">What happened, as it happens: the steps, the loss, the checkpoints as they
-land, and every decision the supervisor made along the way.</p>
-<div class="training-stage">
-""" + MOON_COMPANION + """
-  <div class="training-progress" id="hero"><div class="training-idle">
-    <span class="flight-tag">YOUR NEXT RUN</span><h2>All set to begin?</h2>
-    <p>Start when you are ready. The gate checks the job before training begins.</p>
-    <a href="/plan">Review your setup →</a></div></div>
+<div class="ticker" id="ticker"></div>
+
+<div class="run-stage">
+  """ + MOON + """
+  <div class="run-charts" id="charts"></div>
 </div>
-<div class="training-controls">
-  <button id="go" data-fn="start">Start the run <span aria-hidden="true">→</span></button>
-  <a id="review" class="workflow-link" href="/result" hidden>Review the run
-    <span aria-hidden="true">→</span></a>
-  <button id="stop" class="ghost" data-fn="halt" disabled>Stop run</button>
-  <span class="note" id="hint" role="status">The gate runs again first.</span>
-</div>
-<div id="run-next"></div>
-<h2>Steps</h2>
+
 <div class="term-wrap"><pre class="term" id="stream" aria-live="off"
-  >Waiting for the first step…</pre></div>
-<div id="charts"></div><div id="ckpts"></div>
-<h2>Timeline</h2>
-<div id="events"><div class="panel note">Nothing yet. Every decision the supervisor
-makes lands here as it happens.</div></div>
-<details class="activity-panel"><summary>Run activity <span class="note">Logs from the gate and trainer</span></summary>
-<pre id="log">Not started.</pre></details>
-"""
+  >Nothing running.
 
-AFTER_EMPTY = """
-<h1>Result</h1>
-<p class="lede">Whether it actually worked. Receipts, checkpoints, and the numbers behind them.</p>
-<section class="after-empty"><span class="flight-symbol" aria-hidden="true">☾</span>
-<span class="flight-tag">NOTHING IN FLIGHT YET</span><h2>Your next run lands here.</h2>
-<p>When a run ends, this is where you inspect what happened, verify its receipt,
-and find the checkpoints it left behind.</p>
-<a class="workflow-link" href="/run">Go to Run <span aria-hidden="true">→</span></a>
-<a href="/models">Browse saved runs</a></section>
-"""
+Start one in a terminal and this follows it:
 
-AFTER_EMPTY = AFTER_EMPTY.replace(
-    '<span class="flight-symbol" aria-hidden="true">☾</span>', feature_scene("after")
-)
+    mdt run -c mdt.yaml
+
+Or see what this workspace has already done, under Models.</pre></div>
+
+<div class="run-controls">
+  <button id="stop" class="danger" data-fn="halt" disabled>Stop the run</button>
+  <span class="note" id="hint">Waiting for a run to watch.</span>
+</div>
+"""
 
 TRAINING_SCRIPT = r"""
 (() => {
+  const el = (id) => document.getElementById(id);
   const POLL_MS = 1500;
-  const el = id => document.getElementById(id);
-  let timer = null;
-  let checking = false;
-  let stopping = false;
-  const schedule = () => { clearTimeout(timer); timer = setTimeout(poll, POLL_MS); };
-  function scene(state, label, note) {
-    el('moon-scene').dataset.state = state;
-    el('scene-label').textContent = label;
-    el('scene-note').textContent = note;
+  let timer = null, checking = false, stopping = false;
+
+  function schedule() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(poll, POLL_MS);
   }
-  async function action(path) {
-    const response = await fetch(path, {method:'POST'});
-    const result = await response.json();
-    if (!response.ok || !result.ok) throw new Error(result.error || 'Request failed.');
-  }
-  window.start = async () => {
-    el('go').disabled = true;
-    el('review').hidden = true;
-    el('hint').textContent = 'Starting the gate…';
-    el('run-next').innerHTML = '';
-    stopping = false;
-    try { await action('/api/train'); await poll(); }
-    catch (error) {
-      el('go').disabled = false;
-      el('hint').textContent = 'Could not start: ' + error.message;
-    }
-  };
+
   window.halt = async () => {
-    stopping = true;
     el('stop').disabled = true;
-    el('hint').textContent = 'Stop requested. Waiting for the run to stop…';
-    try { await action('/api/train/stop'); }
-    catch (error) {
+    stopping = true;
+    el('hint').textContent = 'Stop requested. It stops after the current step.';
+    try {
+      await fetch('/api/train/stop', {method: 'POST'});
+    } catch (error) {
+      el('hint').textContent = 'Could not ask it to stop: ' + error.message;
       stopping = false;
-      el('stop').disabled = false;
-      el('hint').textContent = 'Could not stop: ' + error.message;
     }
+    schedule();
   };
+
   async function poll() {
-    if (checking) { schedule(); return; }
+    if (checking) return;
     checking = true;
-    clearTimeout(timer);
     try {
       const response = await fetch('/api/train/status');
-      if (!response.ok) throw new Error('Status unavailable');
       const j = await response.json();
-      el('log').textContent = j.lines.join('\n') || (j.running ? 'Waiting for the first update…' : 'Not started.');
-      if (j.hero) el('hero').innerHTML = j.hero;
+
+      el('ticker').innerHTML = j.ticker || '';
       el('charts').innerHTML = j.charts || '';
-      el('ckpts').innerHTML = j.checkpoints || '';
       if (j.stream) {
         const term = el('stream');
-        // Only follow the tail when the reader is already at it, so scrolling
-        // back to look at something does not get yanked forward every poll.
+        // Follow the tail only when the reader is already at it: scrolling
+        // back to look at something should not get yanked forward every poll.
         const glued = term.scrollHeight - term.scrollTop - term.clientHeight < 24;
-        term.innerHTML = j.stream;
+        term.textContent = j.stream;
         if (glued) term.scrollTop = term.scrollHeight;
       }
-      if (j.events) el('events').innerHTML = j.events;
+
       const health = j.health || {};
       // The moon is what you can read across the room, so it carries the one
-      // fact that should interrupt you. It is measured, and it says what it
-      // measured: see run_health.
+      // fact that should interrupt you. It is measured: see run_health.
       el('moon-scene').dataset.health = health.state || 'unknown';
+      el('moon-scene').dataset.state = j.running ? 'running' : (j.done ? 'done' : 'idle');
       el('moon-why').textContent = health.why || '';
       el('moon-why').title = health.detail || '';
-      el('go').disabled = j.running;
+      el('scene-label').textContent = j.label || 'NOTHING RUNNING';
+
       el('stop').disabled = !j.running || stopping;
-      // A finished run's next action is reading it, not starting another one
-      // on top of it, so the two swap rather than sitting side by side.
-      const ended = !j.running && !!j.done;
-      el('go').hidden = ended;
-      el('review').hidden = !ended;
-      if (j.running) {
-        scene('running', 'IN ORBIT', 'Working on the next small step.');
-        el('hint').textContent = stopping ? 'Stop requested. Waiting for the run to stop…' : 'Run active. Following the gate and trainer.';
-        schedule();
-      } else if (j.done) {
-        scene('done', 'RUN ENDED', 'The record is ready to inspect.');
-        el('hint').textContent = j.error ? 'Failed: ' + j.error : 'Run ended. Check the receipt for the outcome.';
-        el('run-next').innerHTML = '';
-      } else {
-        scene('idle', 'STANDING BY', 'One small run. Every step on the record.');
-        el('hint').textContent = 'The gate runs again first.';
-      }
+      if (!j.running) stopping = false;
+      el('hint').textContent = j.hint || '';
+      if (j.running || !j.done) schedule();
     } catch (error) {
-      scene('unknown', 'RECONNECTING', 'Waiting for a fresh status update.');
+      el('scene-label').textContent = 'RECONNECTING';
       el('hint').textContent = 'Connection interrupted. Retrying…';
-      el('go').disabled = true;
       schedule();
     } finally { checking = false; }
   }
