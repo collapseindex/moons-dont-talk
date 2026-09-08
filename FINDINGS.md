@@ -383,6 +383,45 @@ and the browser reloaded six times per new version; set it to 5 and the page
 showed stale numbers most of the time. Two numbers for one fact, and only one
 of them was the one the user set.
 
+### D-017
+**The full gate could not launch a `Trainer` job at all**
+`canary.build_command`, `canary.launch` · 2026-09-07 · fixed
+
+`mdt run` sends a trainer through `adapters.trainer_entry` and hands it the
+`MDT_TRAINER` environment. The canary read `train.command` directly. For a job
+that declares `trainer:` and no command, that is `None`, which became the
+string `"None"` and then the argument to `subprocess.run`.
+
+So on the job shape the `Trainer` API exists to support, `mdt gate --full`
+reported:
+
+```
+FAIL  canary-exit          trainer exited with code -1. could not launch 'None'
+FAIL  canary-telemetry     no step events received: the trainer did not speak the protocol
+FAIL  canary-progress      stopped at step 0 of 20
+FAIL  checkpoint-write     no checkpoint event during the canary
+FAIL  checkpoint-restore   not evaluated: no checkpoint to restore
+FAIL  checkpoint-resume    not evaluated: no checkpoint to restore
+```
+
+Six failures, none of them about the job. The canary exists to catch a trainer
+that does not run, and it could not run a `Trainer`.
+
+Two things hid it. The failure looks exactly like a broken trainer, which is
+the canary's normal output, so the message was never suspicious. And no test
+ran a full gate against a trainer-only config: `test_negative` drives the
+`command:` shape, and every test that uses a `Trainer` goes through
+`run_training`, which had its own command builder. Two builders for one
+question, and only one of them knew the answer.
+
+Found while wiring the memory probe into the full gate, which is the same
+phase.
+
+Fixed by making `build_command` and a new `trainer_env` the single source for
+both callers, so the canary launches the thing `mdt run` will launch. The
+regression test drives a full gate on a `Trainer` and asserts the canary and
+checkpoint checks pass, which is the assertion that did not exist.
+
 ## Observations about training runs
 
 ### O-001

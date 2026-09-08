@@ -47,6 +47,7 @@ def build_receipt(
     economics: Optional[dict[str, Any]],
     script: Optional[Path],
     kind: str = "gate",
+    dataset_snapshot: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     # Everything that belongs to a receipt goes in before the hash is taken.
     # Adding a field afterwards makes the receipt disagree with its own digest,
@@ -57,6 +58,16 @@ def build_receipt(
         "engine": {"name": ENGINE_NAME, "version": __version__},
         "created_at": _now_iso(),
         "config_path": str(cfg.path) if cfg.path else None,
+        # Where this run sits in a model's history. Declared in the config, so
+        # an absent parent means nobody said, not that mdt failed to work it out.
+        "lineage": {
+            "parent": cfg.lineage.parent or None,
+            "family": cfg.lineage.family or None,
+            "version": cfg.lineage.version or None,
+        },
+        # What the training data was, in the terms a person compares runs in.
+        # The fingerprint below proves identity; this describes it.
+        "dataset_snapshot": dataset_snapshot,
         "verdict": verdict(findings),
         "coverage": coverage(findings),
         "fingerprints": {

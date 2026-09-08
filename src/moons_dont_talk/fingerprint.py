@@ -95,3 +95,43 @@ def fingerprint_env() -> dict[str, Any]:
         "distributions_sha256": sha256_text("\n".join(dists)) if dists else None,
         "distribution_count": len(dists),
     }
+
+
+#: How many characters of a digest identify a dataset in the UI. Short enough to
+#: read out, long enough that two datasets in one workspace will not collide.
+SNAPSHOT_ID_CHARS = 12
+
+
+def dataset_snapshot(cfg: Any, findings: list[Any]) -> dict[str, Any]:
+    """Describe the training data as it was for this run.
+
+    `fingerprints.data` already proves which bytes were used. This is the same
+    data said in the terms two runs get compared in: an id, a row count, a size.
+    Rows come from the check that counted them, so a run whose data was never
+    read reports None rather than a number nobody measured.
+    """
+    train = cfg.resolve(cfg.data.train)
+    val = cfg.resolve(cfg.data.val)
+    prints = fingerprint_data([train, val])
+    train_print = prints.get(str(train), {}) if train else {}
+
+    rows: Optional[int] = None
+    valid: Optional[int] = None
+    for f in findings:
+        d = f.to_dict() if hasattr(f, "to_dict") else f
+        if d.get("check_id") == "data-train-present":
+            ev = d.get("evidence") or {}
+            rows = ev.get("rows") if isinstance(ev.get("rows"), int) else None
+            valid = ev.get("valid") if isinstance(ev.get("valid"), int) else None
+            break
+
+    digest = train_print.get("sha256")
+    return {
+        "id": ("ds_" + digest[:SNAPSHOT_ID_CHARS]) if digest else None,
+        "path": str(train) if train else None,
+        "sha256": digest,
+        "bytes": train_print.get("bytes"),
+        "rows": rows,
+        "valid_rows": valid,
+        "val_path": str(val) if val else None,
+    }

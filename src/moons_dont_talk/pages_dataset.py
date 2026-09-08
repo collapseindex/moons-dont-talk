@@ -19,8 +19,8 @@ check that would have caught it.
 
 from __future__ import annotations
 
-import html
-from typing import Any
+
+from .pixel_art import pixel_scene
 
 SCRIPT = r"""
 let LAST = null;
@@ -43,9 +43,6 @@ document.addEventListener('click', (ev) => {
   if (!el) return;
   const act = el.dataset.act;
   if (act === 'hf') { ev.preventDefault(); showHf(); }
-  else if (act === 'inspect') { ev.preventDefault(); inspect(val('p')); }
-  else if (act === 'browse') { ev.preventDefault(); browse(el.dataset.dir || ''); }
-  else if (act === 'pick') { ev.preventDefault(); $('p').value = el.dataset.path; inspect(el.dataset.path); }
   else if (act === 'splits') { ev.preventDefault(); splits(); }
   else if (act === 'grab') { ev.preventDefault(); grab(); }
   else if (act === 'battery') { ev.preventDefault(); battery(); }
@@ -53,9 +50,6 @@ document.addEventListener('click', (ev) => {
   else if (act === 'reset') { ev.preventDefault(); render(); }
   else if (act === 'choose') { ev.preventDefault(); $('filepick').click(); }
 });
-document.addEventListener('toggle', (ev) => {
-  if (ev.target.id === 'hereblock' && ev.target.open && !$('browser').innerHTML) browse('');
-}, true);
 document.addEventListener('change', (ev) => {
   const el = ev.target;
   if (el.dataset.act === 'drop') {
@@ -82,32 +76,6 @@ function showHf() {
   if (pane.style.display === 'block') $('hfid').focus();
 }
 
-// ---- picking a file that is already here
-async function browse(dir) {
-  const box = $('browser');
-  box.innerHTML = '<p class="note">looking…</p>';
-  const j = await post('/api/files', {dir: dir});
-  if (!j.ok) { box.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }
-  let h = '<div class="crumbs">';
-  h += '<a href="#" data-act="browse" data-dir="">' + esc(j.root_name) + '</a>';
-  let walked = '';
-  for (const part of (j.rel ? j.rel.split('/') : [])) {
-    walked = walked ? walked + '/' + part : part;
-    h += ' / <a href="#" data-act="browse" data-dir="' + esc(walked) + '">' + esc(part) + '</a>';
-  }
-  h += '</div><div class="files">';
-  if (j.parent !== null)
-    h += '<a class="file dir" href="#" data-act="browse" data-dir="' + esc(j.parent) + '">..</a>';
-  for (const d of j.dirs)
-    h += '<a class="file dir" href="#" data-act="browse" data-dir="' + esc(d.rel) + '">' + esc(d.name) + '/</a>';
-  for (const f of j.files)
-    h += '<a class="file" href="#" data-act="pick" data-path="' + esc(f.rel) + '">' + esc(f.name)
-      + '<span class="note"> ' + f.size + '</span></a>';
-  if (!j.dirs.length && !j.files.length) h += '<p class="note">nothing readable here</p>';
-  h += '</div>';
-  box.innerHTML = h;
-}
-
 async function upload(files) {
   if (!files || !files.length) return;
   const out = $('out');
@@ -116,7 +84,6 @@ async function upload(files) {
   const text = await f.text();
   const j = await post('/api/files/copy', {name: f.name, text: text});
   if (!j.ok) { out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }
-  $('p').value = j.rel;
   inspect(j.rel);
 }
 
@@ -145,7 +112,6 @@ async function grab() {
   const j = await post('/api/hf/fetch',
     {dataset: val('hfid'), config: sel[0], split: sel[1], n: +val('hfn')});
   if (!j.ok) { out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }
-  $('p').value = j.rel;
   $('hfpane').style.display = 'none';
   inspect(j.rel);
 }
@@ -232,7 +198,7 @@ function render() {
     + '<button data-act="save">Save a new file</button>'
     + '<button class="ghost" data-act="reset">Discard edits</button></div>'
     + '<p class="note" id="editnote"></p></div>';
-  h += '<p><a href="/setup"><button>Next: pick a model →</button></a></p>';
+  h += '<p><a href="/plan"><button>Next: the plan →</button></a></p>';
   $('out').innerHTML = h;
 }
 
@@ -258,7 +224,6 @@ async function save() {
   if (!j.ok) { note.innerHTML = '<span class="FAIL">' + esc(j.error) + '</span>'; return; }
   note.innerHTML = 'wrote <span class="mono">' + esc(j.path) + '</span>: ' + j.kept
     + ' kept, ' + j.removed + ' dropped, ' + j.changed + ' changed. Loading it…';
-  $('p').value = j.rel;
   setTimeout(() => inspect(j.rel), 300);
 }
 
@@ -305,7 +270,7 @@ def script(battery_html: str, autoload: str) -> str:
     return (
         "const BATTERY = " + _js_string(battery_html) + ";\n"
         + SCRIPT
-        + (f"\ninspect({_js_string(autoload)});\n" if autoload else "\nbrowse('');\n")
+        + (f"\ninspect({_js_string(autoload)});\n" if autoload else "")
     )
 
 
@@ -316,23 +281,29 @@ def _js_string(text: str) -> str:
     return _json.dumps(text)
 
 
-def markup(path_value: str, dino_ok: bool, dino_note: str) -> str:
-    """One box. Drop something on it, or press one of the two buttons in it."""
-    return f"""<h1>1 · Dataset</h1>
-<p class="lede">A dataset is a file on this machine. Drop one in, browse for one, or pull one
-down from Hugging Face and it becomes a file here too. Nothing is sent anywhere.</p>
+def markup(dino_ok: bool, dino_note: str) -> str:
+    """One box. Drop something on it, or press one of the two buttons in it.
+
+    There is no second way in. A path field and a directory browser sat under
+    this box and did what the box already does, so a person arriving at stage 1
+    had to read two answers to one question."""
+    return f"""<h1>Data</h1>
+<p class="lede">Exactly what trained it. The rows, the columns, the class balance and the
+checks they passed, kept as they were at the time so the rest of the record has something
+to point at.</p>
 
 <div class="dropbox" id="dropbox">
   <div class="dropbox-in">
-    <div class="dropbox-moon" aria-hidden="true"></div>
+    {pixel_scene("dataset")}
     <h2 class="dropbox-h">Drop a dataset here</h2>
     <div class="dropbox-btns">
-      <button data-act="choose">Browse…</button>
+      <button data-act="choose">Choose a file</button>
       <button class="ghost" data-act="hf">Hugging Face</button>
     </div>
-    <p class="note">JSONL, NDJSON, CSV or TSV. A file you drop or browse to is
-    <b>copied into the working directory</b>, because a browser will not tell a program
-    where a file lives.</p>
+    <div class="file-formats" aria-label="Supported file formats">
+      <span>JSONL</span><span>NDJSON</span><span>JSON</span><span>CSV</span><span>TSV</span>
+    </div>
+    <p class="note">Your file is copied into this workspace. The original stays untouched.</p>
   </div>
 </div>
 <input type="file" id="filepick" accept=".jsonl,.ndjson,.json,.csv,.tsv" style="display:none">
@@ -349,16 +320,7 @@ down from Hugging Face and it becomes a file here too. Nothing is sent anywhere.
   is: a file here.</p>
 </div>
 
-<details class="here" id="hereblock">
-  <summary>Or use a file already in the working directory</summary>
-  <div class="row" style="grid-template-columns:1fr auto;margin:10px 0 0">
-    <div><input id="p" placeholder="data/train.jsonl" value="{html.escape(path_value)}"></div>
-    <div><button class="ghost" data-act="inspect">Load that path</button></div>
-  </div>
-  <div id="browser" class="browser"></div>
-</details>
-
-<div id="out"></div>"""
+<div id="out" aria-live="polite"></div>"""
 
 
 CSS = """
@@ -372,26 +334,6 @@ body.dragging .dropbox { border-color:var(--accent); background:var(--accent-sof
              text-transform:none; letter-spacing:0; }
 .dropbox-btns { display:flex; gap:10px; justify-content:center; margin:16px 0 14px; }
 .dropbox .note { margin:0; }
-.dropbox-moon { width:44px; height:44px; margin:0 auto 12px; border-radius:50%;
-                background:var(--moon-dark); box-shadow:inset -12px 0 0 0 var(--moon-lit),
-                0 0 22px var(--moon-glow); }
-details.here { margin-top:14px; }
-details.here > summary { cursor:pointer; font-size:13px; color:var(--ink3);
-                          list-style:none; padding:6px 2px; }
-details.here > summary::-webkit-details-marker { display:none; }
-details.here > summary::before { content:"\\25b8 "; }
-details.here[open] > summary::before { content:"\\25be "; }
-details.here > summary:hover { color:var(--accent); }
-.browser { margin-top:12px; border-top:1px solid var(--rule); padding-top:10px; }
-.crumbs { font-size:12px; color:var(--ink3); margin-bottom:8px; }
-.crumbs a { color:var(--accent); text-decoration:none; }
-.files { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:2px; }
-a.file { display:block; padding:6px 9px; border-radius:5px; text-decoration:none;
-         color:var(--ink2); font-size:13px; overflow:hidden; text-overflow:ellipsis;
-         white-space:nowrap; }
-a.file:hover { background:var(--accent-soft); color:var(--ink); }
-a.file.dir { color:var(--ink3); }
-a.file.dir::before { content:"\\25b8  "; }
 .dropnote { display:none; position:fixed; inset:0; z-index:50; place-items:center;
             background:var(--sky); opacity:.96; font-size:20px; font-weight:600;
             color:var(--accent); border:3px dashed var(--accent); }

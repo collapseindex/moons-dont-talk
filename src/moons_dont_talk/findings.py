@@ -25,6 +25,7 @@ VERDICT_FAIL = "FAIL"
 
 PHASE_PLAN = "plan"
 PHASE_CANARY = "canary"
+PHASE_MEMORY = "memory"
 PHASE_CHECKPOINT = "checkpoint"
 PHASE_ECONOMICS = "economics"
 

@@ -113,3 +113,41 @@ class NoBatches(Counter):
 
     def batches(self, ctx: Ctx):
         return iter(())
+
+
+class Fits(Counter):
+    """Implements the probe capability with a pretend accelerator.
+
+    `probe_step` raises a realistic out-of-memory error above `fits_up_to` and
+    reports a peak that grows with the batch below it, so the search can be
+    driven end to end without a GPU.
+    """
+
+    def probe_step(self, ctx: Ctx, micro_batch: int):
+        total = float(ctx.get("device_mb", 24000))
+        per_example = float(ctx.get("mb_per_example", 2000))
+        overhead = float(ctx.get("mb_overhead", 1000))
+        peak = overhead + per_example * micro_batch
+        if peak > total:
+            raise RuntimeError(
+                f"CUDA out of memory. Tried to allocate {peak - total:.0f} MiB"
+            )
+        return {"mem_peak_mb": peak, "mem_total_mb": total}
+
+
+class ProbeBroken(Counter):
+    """Its probe raises something that is not an out-of-memory error.
+
+    "your trainer is broken" must never be reported as "this size does not
+    fit": the second silently shrinks somebody's batch because of a typo.
+    """
+
+    def probe_step(self, ctx: Ctx, micro_batch: int):
+        raise KeyError("no such column: 'input_ids'")
+
+
+class ProbeSilent(Counter):
+    """Runs, and reports nothing. The margin is then unknown, not fine."""
+
+    def probe_step(self, ctx: Ctx, micro_batch: int):
+        return None

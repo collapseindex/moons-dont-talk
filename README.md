@@ -1,8 +1,14 @@
+<!-- pixel-banner:start -->
+![moons dont talk: a floating pixel moon with twinkling stars.](data/exports/readme/20260907_171230_readme-banner_pixel-moon_1200x360_s42.gif)
+
+[View the still banner](data/exports/readme/20260907_171230_readme-banner_pixel-moon_1200x360_s42.png)
+<!-- pixel-banner:end -->
+
 # 🌙 moons-dont-talk
 
 **Moons don't talk. Receipts do.**
 
-<sub>v0.1.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
+<sub>v0.14.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
 
 A training run is a launch. Almost nobody runs the preflight, and almost
 nobody keeps the flight recorder either.
@@ -144,18 +150,93 @@ mdt ui                      # http://127.0.0.1:8765
 mdt ui --dir ./myjob --port 9000
 ```
 
-Five stages in a sidebar, in the order the work happens:
+The workspace keeps the five stages in view, with a compact navigation bar on
+small screens, a persistent Light / Dark / System appearance setting, and a
+workspace header that keeps the current job identifiable. The dataset screen
+separates choosing a local file, fetching from Hugging Face, and inspecting a
+path that already exists. Keyboard focus is visible, and reduced-motion settings
+are respected. Appearance is stored in this browser; it does not alter the job.
 
-| | stage | what it does |
-|---|---|---|
-| 1 | **Dataset** | point at a file or pull one from Hugging Face; see the rows, the columns and the class balance; edit rows; run the full dinostomp battery |
-| 2 | **Setup** | picks a trainer from the ones in your directory, a model from Hugging Face or a local path, the numbers and the budget; writes `mdt.yaml`. Becomes a **review screen** when somebody else wrote the config |
-| 3 | **Preflight** | a quick pass over data, config and machine, or the full gate that launches your trainer for a few real steps, proves the checkpoint restores in a fresh process, and issues a receipt |
-| 4 | **Training** | the run, live: the moon, the loss curve, gradient norm, the checkpoints as they land, and a stop button |
-| 5 | **After** | what it cost, the checkpoints on disk, every check, and a button that re-derives the receipt |
+Setup groups the model, training settings, where it runs, and the budget into
+separate sections.
+Every setting has an information button: hover, focus with the keyboard, or tap
+to read what it does. Advanced settings hold the seed, gradient accumulation,
+model revision, and custom parameters. Saving writes the config for review
+before moving to Preflight; it does not launch training.
 
-Below those five, off the path, sits **Models**: everything you have trained in
-this directory, read back off the receipts. There is no separate database,
+Preflight separates a quick static check from a real canary run. Training keeps
+the run controls, progress, and activity together, with a pixel moon companion
+that floats and blinks while training is active. Returning to the page reconnects
+to the running job. Reduced-motion preferences disable the animation. After
+brings the receipt, costs, checkpoints, and checks together for review.
+
+Pixel moons and stepped star animations carry through every workspace page,
+including the dataset drop zone and the model library. These decorations do not
+represent run progress. Reduced-motion settings turn off their movement.
+
+Each workflow has its own animated pixel scene: a scanning plan, a canary rocket,
+setup controls, a receipt, and a model shelf. The visible app brand is
+**moons dont talk**; package names and commands retain their existing spelling.
+
+### Where it runs
+
+Setup asks where the run will happen, because most runs do not happen on the
+machine you plan them on. **Compute** is `local`, `modal`, `runpod` or `other`,
+**Devices** is how many accelerators the run gets, **Rate** is what one of them
+costs per hour, and **Accelerator** is an optional label like `A100-40GB` that
+is recorded and never verified.
+
+```yaml
+train:
+  num_devices: 8          # multiplies projected cost and effective batch
+environment:
+  target: modal           # local | modal | runpod | other
+  device: "A100-40GB"     # optional label, recorded on the receipt
+```
+
+mdt does not launch anything remotely and this does not make it. To train on a
+provider, install mdt in the image and run `mdt run` there; see
+[On a rented GPU](#on-a-rented-gpu). What the declaration buys you is that the
+numbers are right and the gate says which machine it measured:
+
+- **`num_devices` is a multiplier twice over.** It scales the projected cost and
+  the effective batch size. Setup shows the count next to the number of GPUs
+  visible on this machine, and `env-device-count` fails when a local run
+  declares more than exist.
+- **`env-target` reports which machine the other checks read.** When the target
+  is not `local`, the disk, GPU and device checks measured your laptop and the
+  run is going somewhere else, so they are `UNAVAILABLE`, not `PASS`. A check
+  that could not run must never read as one that passed. Run the gate on the
+  target to actually check it.
+
+Saving folds these into the config that is already there. Setup shows a subset
+of what a job config can hold, and anything it has no field for, such as
+`max_seq_len`, `run.stall_factor` or an eval split, is carried through untouched.
+
+
+Five categories in a sidebar. Not a wizard: there is no step 4 of 5, nothing is
+locked until something earlier finishes, and every entry is reachable at any
+time. By the time somebody opens this app the run has usually been prepared
+elsewhere, so what they want is the record. See [docs/RESPEC.md](docs/RESPEC.md).
+
+| category | what it holds |
+|---|---|
+| **Data** | exactly what trained it: the file or the Hugging Face pull, the rows, the columns, the class balance, the edits, the dinostomp battery |
+| **Plan** | what was resolved and why: the trainer, the model, the numbers, where it runs, the budget. Becomes a **review screen** marked `NEEDS REVIEW` when somebody else wrote the config |
+| **Preflight** | what was proved, and what could not be: the quick pass, or the full gate that launches your trainer for real steps and proves the checkpoint restores in a fresh process |
+| **Run** | what happened, as it happens: the moon, the loss curve, gradient norm, the checkpoints as they land, the [timeline](#the-timeline), and a stop button |
+| **Result** | whether it actually worked: what it cost, the checkpoints on disk, every check, and a button that re-derives the receipt |
+
+A mark beside a category means it holds something. It is a fact about the
+record, not a permission. An empty category says what would fill it, which is
+more use than a locked one saying to come back later.
+
+The wizard's URLs (`/dataset`, `/setup`, `/training`, `/after`) redirect to the
+new ones, so a saved link still lands somewhere.
+
+Beside those five, off the path, sits **Models**: everything you have trained in
+this directory, read back off the receipts, grouped into families with their
+[ancestry and diffs](#lineage-and-the-diff-between-two-runs). There is no separate database,
 because a receipt already records the data, config, code and environment behind
 a run, so the list cannot drift from what happened. Each row links to what that
 run was, what the trainer reported, whether the weights are still on disk, and
@@ -172,6 +253,88 @@ importing them**. Listing what is in a directory should not run what is in it,
 which is the same refusal dinostomp makes with `--trust-code`. Subclass chains
 inside a file are followed; chains across files are not, because resolving those
 means resolving imports, which means running them.
+
+### The timeline
+
+Every decision the supervisor makes is an event with the evidence behind it, on
+Run while the job is going and on Result forever after. A run that died and
+picked itself up reads like this:
+
+```
+00:01           Gate cleared 12 checks before launch
+00:01           Attempt 1 launched from scratch
+00:02        5  Checkpoint written at step 5
+00:02       10  Checkpoint written at step 10
+00:02  !    11  Attempt 1 ended with exit code 9 at step 11
+00:02  !    10  Restarting from step 10 after attempt 1 exited 9
+00:02       10  Attempt 2 launched, resuming from step 10
+00:03       20  Attempt 2 ended with exit code 0 at step 20
+00:03       20  Run ended at step 20 of 20
+```
+
+Opening a row shows what the decision was based on. "Restarting" carries the
+attempt, why it ended, the backoff, the restarts used since the last progress,
+the limit, and which checkpoint it went back to. "Treated as hung and killed"
+carries how long it had been quiet, the job's own typical step time, and the
+threshold those two produced, because a hang is only distinguishable from
+slowness by the job's own pace.
+
+Events are recorded for: approval refused or granted, the gate clearing or
+blocking, resuming from a checkpoint on disk, each attempt starting and ending,
+each checkpoint written, a trainer error, a stall, a budget or a person stopping
+the run, each restart, each reason for giving up, and the end of the run.
+
+They are stamped with the trainer's own time where the trainer reported one.
+The supervisor reads telemetry in polls, so four checkpoints written over a
+minute arrive in a single read; timing them by the read would stack them at one
+instant and the timeline would be reporting the poller rather than the run.
+
+Events go into the receipt, so the record survives the process that made it.
+
+
+### Lineage, and the diff between two runs
+
+Every finished run writes a receipt fingerprinting its data, config, code and
+environment. Two receipts are therefore enough to say what changed between two
+runs, which is the question people actually ask.
+
+Declare where a run sits in a model's history:
+
+```yaml
+lineage:
+  family: card            # a name shared by every version
+  version: r3             # what this one is called
+  parent: mdt-20260906... # the receipt id this run descends from
+```
+
+Lineage is declared, never inferred. mdt can see that two runs share a
+checkpoint directory; it cannot see that you meant one to continue the other,
+and guessing would put a claim in a record that exists to hold measurements. A
+run with no declared parent is a root, which is true. Runs with no declared
+family are grouped by what they trained.
+
+The Models page groups by family. A run's page shows its ancestry and offers a
+comparison against every sibling. `/models/<a>/vs/<b>` is the diff:
+
+```
+r1 → r2
+
+Data       rows      100 → 340   (+240 rows)
+           snapshot  ds_9f2a1c… → ds_4be07d…
+Settings   train.learning_rate  0.0002 → 5e-05
+           effective batch      4 → 12
+Metrics    value     0.31 → 0.52   +0.21
+Outcome    steps     10 → 20
+```
+
+**A difference is not a cause, and the page says so.** Two runs usually differ
+in more than one way, and the one you notice is not necessarily the one that
+mattered. The diff reports what moved and stops there. It will not tell you the
+regression came from the new rows: that is a hypothesis, and a hypothesis set in
+the same type as a measurement is how a record stops being worth anything. To
+test a suspicion, change that one thing and run it again. The next diff is the
+experiment.
+
 
 ### When a machine writes the job
 
@@ -452,6 +615,74 @@ receipt is saved back to `examples/runs/modal/`. What leaves your machine: the
 package, `examples/`, and the generated synthetic data. This is opt-in by
 construction; `mdt` itself never talks to the network.
 
+## Capabilities: what a trainer can opt into
+
+Five methods are the contract: `setup`, `batches`, `train_step`, `save`, `load`.
+Everything after them is a **capability**. Implement one and mdt can measure
+something more; leave it out and mdt reports what it could not do rather than
+assuming an answer.
+
+| method | what it buys | without it |
+|---|---|---|
+| `evaluate` | metrics during the run, on the dashboard and in the receipt | no metrics; the loss curve stands alone |
+| `probe_step` | `memory-micro-batch`: does this batch size actually fit | UNAVAILABLE, naming the method |
+| `teardown` | a place to close files and free a device | nothing happens |
+
+### `probe_step`: does this batch size fit
+
+`per_device_batch_size` is the number most likely to end a run, and the way it
+ends one is at hour six on a batch longer than the ones before it. Arithmetic
+cannot answer it, because activation memory depends on the model, the sequence
+lengths, the attention implementation, the optimizer state and whatever the
+framework cached. So the full gate runs your trainer at that size and reads the
+number off the device.
+
+```python
+def probe_step(self, ctx, micro_batch):
+    batch = self.worst_case_batch(micro_batch)   # the longest, not the average
+    loss = self.forward_backward(batch)
+    return {"mem_peak_mb": torch.cuda.max_memory_allocated() / 1e6,
+            "mem_total_mb": torch.cuda.get_device_properties(0).total_memory / 1e6}
+```
+
+Build the **worst case you expect**. A size that fits on a median batch and dies
+on the longest one has not been proven to fit, and the run that finds out is the
+expensive one. Let an out-of-memory error propagate rather than catching it: mdt
+tells "this size does not fit" from "this trainer is broken" by looking at what
+came out, and a swallowed OOM reads as the second.
+
+`mem_total_mb` is what makes headroom a number instead of a feeling. Report only
+the peak and the check says the size ran and the margin was not judged, which is
+UNAVAILABLE rather than PASS.
+
+The search starts at your configured size, because the useful answer most of the
+time is "yes, with this much room". If that does not hold it bisects downward
+within `probe.max_probes`, and each probe is a separate process, because an
+out-of-memory error is not something you recover from inside the process that
+hit it.
+
+```yaml
+probe:
+  micro_batch: true       # search, via Trainer.probe_step
+  min_headroom_pct: 10    # free device memory a size has to leave
+  max_probes: 6           # every probe launches the trainer, so this is a budget
+```
+
+What the check says:
+
+| | |
+|---|---|
+| fits, enough free | **PASS** `micro-batch 4 fits: 9,000 MB peak, 62% free (the floor is 10%)` |
+| fits, thin margin | **WARN** `fits with 8% free, under the 10% floor. 5 left enough room.` |
+| does not fit | **FAIL** `micro-batch 8 ran out of memory. 5 is the largest that did` |
+| no `probe_step` | **UNAVAILABLE** `whether 8 fits is unknown rather than fine` |
+| probe raised something else | **UNAVAILABLE** `failed for a reason that is not memory` |
+| no device total reported | **UNAVAILABLE** `ran and used 9,000 MB, but the margin was not judged` |
+
+Probing launches the trainer, so it belongs to `mdt gate --full` and never to
+the quick pass, which promises to touch no accelerator and keeps it.
+
+
 ## Checks
 
 | check | phase | fires when |
@@ -464,6 +695,9 @@ construction; `mdt` itself never talks to the network.
 | data-label-balance | plan | WARN when the smallest class is below `min_class_share_pct` |
 | data-seq-length | plan | rows over `max_seq_len` (approximate tokens; the finding says so) |
 | config-max-steps | plan | non-positive; UNAVAILABLE if unset |
+| memory-micro-batch | memory | `per_device_batch_size` does not fit, or leaves less than `probe.min_headroom_pct` free; UNAVAILABLE without `Trainer.probe_step` |
+| env-target | plan | UNAVAILABLE when the run is declared for another machine, so the machine checks measured the wrong one |
+| env-device-count | plan | `train.num_devices` disagrees with the GPUs visible; FAIL when the target is local, UNAVAILABLE when it is not |
 | config-effective-batch | plan | non-positive factors; reports the effective batch |
 | config-checkpoint-cadence | plan | no checkpoint would ever be written |
 | config-eval-cadence | plan | WARN when no evaluation would run |
@@ -544,6 +778,8 @@ paths, hashes, and config values; treat them like logs.
 
 ## Docs
 
+- **[docs/RESPEC.md](docs/RESPEC.md)**: where this is going. The app becomes the record of a
+  model rather than the wizard that configures one, and agents bring it the work
 - **[FINDINGS.md](FINDINGS.md)**: what it found, in real training runs and in itself; permanent ids, nothing deleted
 - **[CHANGELOG.md](CHANGELOG.md)**: every release
 - **[examples/](examples/)**: the toy job, the trainer job, the live `Trainer` job, the Modal GPU job

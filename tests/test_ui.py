@@ -8,6 +8,7 @@ that ships.
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -19,6 +20,9 @@ import pytest
 from moons_dont_talk import ui
 
 TESTS_DIR = Path(__file__).resolve().parent
+
+CRLF = chr(13) + chr(10)
+BLANK_LINE = (CRLF + CRLF).encode()
 
 
 @pytest.fixture()
@@ -82,7 +86,7 @@ def test_every_stage_renders_and_the_sidebar_lists_all_five(app):
     for slug, title, _ in ui.STAGES:
         page = get(base, f"/{slug}")
         assert "<!doctype html>" in page.lower()
-        assert f"</aside>" in page, f"{slug} lost the sidebar"
+        assert "</aside>" in page, f"{slug} lost the sidebar"
         for _, other, _ in ui.STAGES:
             assert other in page, f"{slug} does not link to {other}"
         assert "<svg" in page, f"{slug} lost the moon"
@@ -374,9 +378,9 @@ def test_an_imported_config_blocks_until_a_person_approves_it(app):
     cfg_path = tmp / "mdt.yaml"
     approval.record_import(cfg_path, by="an agent", note="written by a machine")
 
-    # stage 2 becomes a review screen, and says who wrote it
-    page = get(base, "/setup")
-    assert "Review" in page
+    # Plan becomes a review screen, marked as one, and says who wrote it
+    page = get(base, "/plan")
+    assert "NEEDS REVIEW" in page
     assert "an agent" in page
     assert "written by a machine" in page
     assert "Approve this run" in page
@@ -422,3 +426,35 @@ def test_editing_one_number_after_approval_voids_it(app):
     assert st.state == approval.STALE
     assert st.blocks_run
     assert "changed after it was approved" in st.detail
+
+
+def test_a_page_arrives_whole_however_big_it_is(app):
+    """Pages passed 64 KB in v0.10.0 and started arriving cut off.
+
+    The socket is driven directly rather than through urllib, because this is a
+    delivery failure and not a handler failure: the status line is 200, the
+    content-length is right, and the body is short. Repeated because it is
+    intermittent, roughly one request in twenty before the fix.
+    """
+    base, _ = app
+    port = int(base.rsplit(":", 1)[1])
+    request = "GET /{}" + " HTTP/1.1" + CRLF + "Host: x" + CRLF + "Connection: close" + CRLF + CRLF
+
+    for _ in range(12):
+        for slug, _title, _blurb in ui.STAGES:
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as c:
+                c.sendall(request.format(slug).encode("utf-8"))
+                chunks = []
+                while True:
+                    piece = c.recv(65536)
+                    if not piece:
+                        break
+                    chunks.append(piece)
+
+            head, _, body = b"".join(chunks).partition(BLANK_LINE)
+            declared = next(int(line.split(b":")[1]) for line in head.split(CRLF.encode())
+                            if line.lower().startswith(b"content-length:"))
+            assert len(body) == declared, (
+                f"/{slug} promised {declared} bytes and delivered {len(body)}"
+            )
+            assert body.rstrip().endswith(b"</html>"), f"/{slug} ends mid-page"

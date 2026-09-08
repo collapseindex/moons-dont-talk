@@ -51,7 +51,21 @@ DEFAULT_SEED = 0
 # Approximate tokens per whitespace word when no tokenizer is available.
 DEFAULT_TOKENS_PER_WORD = 1.3
 
+#: Free device memory a batch size has to leave, as a percentage. A size that
+#: fits with nothing to spare fits until the longest batch in the set.
+DEFAULT_MIN_HEADROOM_PCT = 10.0
+#: How many times the trainer may be launched to answer "what fits". Each one
+#: is a real process building a real model, so this is a budget, not a limit.
+DEFAULT_MAX_PROBES = 6
+DEFAULT_PROBE_TIMEOUT_S = 600
+
 UNPINNED_REVISIONS = {"", "main", "master", "latest", "head"}
+
+#: Where a run happens. "local" means the machine running mdt, so the gate's
+#: machine checks are measurements of the machine that will do the work.
+#: Anything else means they are measurements of a different machine.
+TARGET_LOCAL = "local"
+TARGETS = (TARGET_LOCAL, "modal", "runpod", "other")
 
 
 @dataclass
@@ -132,6 +146,59 @@ class RunSpec:
 
 
 @dataclass
+class ProbeSpec:
+    """Measuring the job on the machine before committing to it.
+
+    A probe runs the trainer, so it belongs to the full gate and never to the
+    quick pass, which promises to touch no accelerator.
+    """
+
+    #: Search for a batch size that fits, using Trainer.probe_step.
+    micro_batch: bool = True
+    #: Free device memory required after a step, as a percentage of the total.
+    #: A size that fits with nothing to spare fits until the longest batch.
+    min_headroom_pct: float = DEFAULT_MIN_HEADROOM_PCT
+    #: Ceiling on how many times the trainer is launched to answer this.
+    max_probes: int = DEFAULT_MAX_PROBES
+    #: Seconds one probe may take before it is treated as hung.
+    timeout_s: int = DEFAULT_PROBE_TIMEOUT_S
+
+
+@dataclass
+class LineageSpec:
+    """Where this run sits in the history of a model.
+
+    Declared, never guessed. mdt can see that two runs share a checkpoint
+    directory, but "this run continues that one" is a statement about intent
+    and inferring it would put a claim in a record that exists to hold
+    measurements. An undeclared run is a root, which is true.
+    """
+
+    #: The receipt id this run descends from.
+    parent: Optional[str] = None
+    #: A name shared by every version of the same model, e.g. "brainrot".
+    family: Optional[str] = None
+    #: What this particular version is called, e.g. "v3" or "r3".
+    version: Optional[str] = None
+
+
+@dataclass
+class EnvironmentSpec:
+    """Where the run will happen, declared rather than discovered.
+
+    mdt does not launch anything remotely and this does not make it. Its job is
+    to say whether the machine the gate just measured is the machine that will
+    do the work, because on rented compute it usually is not, and a disk check
+    against a laptop is not evidence about an A100 box.
+    """
+
+    target: str = TARGET_LOCAL
+    #: Free text for the accelerator you expect, e.g. "A100-40GB". Recorded, not
+    #: verified: mdt has no catalogue of what a provider will hand you.
+    device: Optional[str] = None
+
+
+@dataclass
 class EconomicsSpec:
     gpu_hourly_usd: Optional[float] = None
 
@@ -145,6 +212,9 @@ class JobConfig:
     run: RunSpec = field(default_factory=RunSpec)
     requirements: Requirements = field(default_factory=Requirements)
     economics: EconomicsSpec = field(default_factory=EconomicsSpec)
+    environment: EnvironmentSpec = field(default_factory=EnvironmentSpec)
+    lineage: LineageSpec = field(default_factory=LineageSpec)
+    probe: ProbeSpec = field(default_factory=ProbeSpec)
     params: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
     path: Optional[Path] = None
@@ -244,6 +314,9 @@ def load_config(path: str | Path) -> JobConfig:
         run=_build(RunSpec, raw.get("run"), "run"),
         requirements=_build(Requirements, raw.get("requirements"), "requirements"),
         economics=_build(EconomicsSpec, raw.get("economics"), "economics"),
+        environment=_build(EnvironmentSpec, raw.get("environment"), "environment"),
+        lineage=_build(LineageSpec, raw.get("lineage"), "lineage"),
+        probe=_build(ProbeSpec, raw.get("probe"), "probe"),
         params=_params(raw.get("params")),
         raw=copy.deepcopy(raw),
         path=p.resolve(),
@@ -256,6 +329,12 @@ def load_config(path: str | Path) -> JobConfig:
         raise ConfigError("train needs either a command or a trainer")
     if cfg.train.trainer and ":" not in str(cfg.train.trainer):
         raise ConfigError(f"train.trainer must be 'module:attr', got {cfg.train.trainer!r}")
+    if cfg.environment.target not in TARGETS:
+        raise ConfigError(
+            f"environment.target must be one of {', '.join(TARGETS)}, got {cfg.environment.target!r}"
+        )
+    if cfg.train.num_devices < 1:
+        raise ConfigError(f"train.num_devices must be at least 1, got {cfg.train.num_devices!r}")
     return cfg
 
 
@@ -287,12 +366,26 @@ train:
   max_steps: 5000
   per_device_batch_size: 8
   grad_accum: 4
-  num_devices: 1
   checkpoint_every: 500
   eval_every: 500
   learning_rate: 2.0e-5
   max_seq_len: 2048
+  num_devices: 1          # accelerators this run gets; multiplies cost and effective batch
   output_dir: runs/exp1
+
+environment:              # where the run happens, so the gate can say what it measured
+  target: local           # local | modal | runpod | other
+  device: ""              # optional label, e.g. "A100-40GB"; recorded, never verified
+
+probe:                    # measuring the job on the machine, in the full gate only
+  micro_batch: true       # search for a batch size that fits, via Trainer.probe_step
+  min_headroom_pct: 10    # free device memory a size has to leave
+  max_probes: 6           # each probe launches the trainer, so this is a budget
+
+lineage:                  # where this run sits in the history of a model
+  family: ""              # a name shared by every version, e.g. "brainrot"
+  version: ""             # what this one is called, e.g. "v3"
+  parent: ""              # the receipt id this run descends from; empty means a root
 
 data:
   train: data/train.jsonl

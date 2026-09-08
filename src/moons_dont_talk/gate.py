@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .canary import CanaryResult, run_canary, training_script
+from .checks.memory import run_memory_checks
 from .checks.config_checks import run_config_checks
 from .checks.data import run_data_checks
 from .checks.economics import run_economics_checks
@@ -71,6 +72,7 @@ class GateResult:
             "checks": [f.to_dict() for f in self.findings],
             "canary": self.canary.summary() if self.canary else None,
             "economics": self.economics,
+            "probe": self.extra.get("probe"),
             "receipt_id": (self.receipt or {}).get("receipt_id"),
             "receipt_path": str(self.receipt_path) if self.receipt_path else None,
         }
@@ -84,6 +86,12 @@ def run_gate(cfg: JobConfig, with_canary: bool = True, write: bool = True) -> Ga
     result.extra["work_dir"] = str(work_dir)
     result.extra["work_dir_fallback"] = fell_back
     if with_canary:
+        # Measuring what fits launches the trainer, so it belongs to the full
+        # gate. The quick pass promises to touch no accelerator and keeps it.
+        memory_findings, search = run_memory_checks(cfg, work_dir / "probe")
+        findings.extend(memory_findings)
+        result.extra["probe"] = search.to_dict()
+
         canary = run_canary(cfg, stamp, work_dir)
         result.canary = canary
         findings.extend(canary.findings)

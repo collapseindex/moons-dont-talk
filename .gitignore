@@ -6,7 +6,13 @@ dist/
 .pytest_cache/
 runs/
 .mdt/
-data/
+data/*
+!data/exports/
+data/exports/*
+!data/exports/readme/
+data/exports/readme/*
+!data/exports/readme/*_readme-banner_pixel-moon_1200x360_s42.gif
+!data/exports/readme/*_readme-banner_pixel-moon_1200x360_s42.png
 examples/data/
 .venv/
 docs/PRD_*

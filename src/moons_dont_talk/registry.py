@@ -62,6 +62,13 @@ class Model:
     checkpoint_steps: list[int] = field(default_factory=list)
     checkpoint_bytes: int = 0
     engine_version: str = ""
+    # Declared in the config, never inferred: "this run continues that one" is a
+    # statement about intent, and guessing it would put a claim in a record that
+    # exists to hold measurements.
+    parent: Optional[str] = None
+    family: Optional[str] = None
+    version: Optional[str] = None
+    dataset_snapshot: dict[str, Any] = field(default_factory=dict)
 
     @property
     def label(self) -> str:
@@ -180,6 +187,10 @@ def read(receipt_path: Path) -> Optional[Model]:
         checkpoint_steps=ck_steps,
         checkpoint_bytes=ck_bytes,
         engine_version=str((body.get("engine") or {}).get("version", "")),
+        parent=(body.get("lineage") or {}).get("parent"),
+        family=(body.get("lineage") or {}).get("family"),
+        version=(body.get("lineage") or {}).get("version"),
+        dataset_snapshot=body.get("dataset_snapshot") or {},
     )
 
 
@@ -224,3 +235,149 @@ def metric_names(models: list[Model]) -> list[str]:
         for k in m.metrics:
             counts[k] = counts.get(k, 0) + 1
     return sorted(counts, key=lambda k: (-counts[k], k))
+
+
+# ---------------------------------------------------------------- lineage
+UNNAMED_FAMILY = "Unnamed"
+
+
+def family_of(m: "Model") -> str:
+    """The family a run belongs to.
+
+    A declared name wins. Otherwise runs are grouped by what they actually
+    trained, which is a description rather than a claim about intent: two runs
+    of the same trainer on the same base model are versions of one thing far
+    more often than not.
+    """
+    if m.family:
+        return m.family
+    if m.model_name:
+        return m.model_name
+    return m.trainer or UNNAMED_FAMILY
+
+
+def families(models: list["Model"]) -> dict[str, list["Model"]]:
+    """Group runs by family, newest first inside each, families by newest run."""
+    out: dict[str, list["Model"]] = {}
+    for m in models:
+        out.setdefault(family_of(m), []).append(m)
+    for group in out.values():
+        group.sort(key=lambda m: m.when, reverse=True)
+    return dict(sorted(out.items(), key=lambda kv: kv[1][0].when, reverse=True))
+
+
+def ancestry(models: list["Model"], receipt_id: str) -> list["Model"]:
+    """A run and everything it descends from, oldest first.
+
+    Stops at a parent that is not in this workspace and at a cycle, because a
+    receipt id is a claim written into a config by hand and neither of those is
+    a reason to hang.
+    """
+    by_id = {m.receipt_id: m for m in models}
+    chain: list[Model] = []
+    seen: set[str] = set()
+    at: Optional[str] = receipt_id
+    while at and at in by_id and at not in seen:
+        seen.add(at)
+        chain.append(by_id[at])
+        at = by_id[at].parent
+    chain.reverse()
+    return chain
+
+
+def children(models: list["Model"], receipt_id: str) -> list["Model"]:
+    return sorted((m for m in models if m.parent == receipt_id), key=lambda m: m.when)
+
+
+# ---------------------------------------------------------------- the diff
+#: Config keys worth naming in a diff, in the order a person reads them. Anything
+#: else that moved is still reported, just after these.
+DIFF_ORDER = [
+    "train.trainer", "model.name", "model.revision",
+    "train.max_steps", "train.learning_rate",
+    "train.per_device_batch_size", "train.grad_accum", "train.num_devices",
+    "train.max_seq_len", "run.seed", "environment.target",
+]
+
+#: Config keys the diff does not report. `lineage` names the two runs, which the
+#: diff header already does, so listing it again is a row that says nothing.
+DIFF_SKIP_PREFIXES = ("lineage.",)
+
+
+def _flat(d: Any, prefix: str = "") -> dict[str, Any]:
+    """A nested config as dotted keys, so two of them can be compared by key."""
+    out: dict[str, Any] = {}
+    if isinstance(d, dict):
+        for k, v in d.items():
+            key = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, dict):
+                out.update(_flat(v, key))
+            else:
+                out[key] = v
+    return out
+
+
+def _effective_batch(cfg: dict[str, Any]) -> Optional[int]:
+    t = (cfg or {}).get("train") or {}
+    try:
+        per = int(t.get("per_device_batch_size"))
+        return per * max(1, int(t.get("grad_accum") or 1)) * max(1, int(t.get("num_devices") or 1))
+    except (TypeError, ValueError):
+        return None
+
+
+def diff(a: "Model", b: "Model") -> dict[str, Any]:
+    """What changed between two runs, measured, with nothing inferred.
+
+    This says the data grew by 2,184 rows, the learning rate halved, and the
+    following score dropped 7 points. It does not say the new rows caused the
+    drop. That is a hypothesis, and a hypothesis set in the same type as a
+    measurement is the fastest way to make a record worth less than no record.
+    """
+    out: dict[str, Any] = {"from": a.receipt_id, "to": b.receipt_id,
+                           "from_label": a.version or a.label, "to_label": b.version or b.label}
+
+    # data
+    sa, sb = a.dataset_snapshot or {}, b.dataset_snapshot or {}
+    data: dict[str, Any] = {"changed": bool(sa.get("sha256") != sb.get("sha256"))}
+    for key in ("id", "path", "rows", "valid_rows", "bytes"):
+        if sa.get(key) != sb.get(key):
+            data[key] = {"from": sa.get(key), "to": sb.get(key)}
+    if isinstance(sa.get("rows"), int) and isinstance(sb.get("rows"), int):
+        data["rows_delta"] = sb["rows"] - sa["rows"]
+    out["data"] = data
+
+    # config
+    fa, fb = _flat(a.config), _flat(b.config)
+    moved = {k: {"from": fa.get(k), "to": fb.get(k)}
+             for k in sorted(set(fa) | set(fb))
+             if fa.get(k) != fb.get(k) and not k.startswith(DIFF_SKIP_PREFIXES)}
+    ordered = {k: moved.pop(k) for k in DIFF_ORDER if k in moved}
+    ordered.update(moved)
+    out["config"] = ordered
+    ea, eb = _effective_batch(a.config), _effective_batch(b.config)
+    if ea != eb:
+        out["effective_batch"] = {"from": ea, "to": eb}
+
+    # code and environment: identity only, because that is all a fingerprint says
+    out["code"] = {"changed": (a.fingerprints.get("code") != b.fingerprints.get("code")),
+                   "from": (a.fingerprints.get("code") or {}).get("git_head"),
+                   "to": (b.fingerprints.get("code") or {}).get("git_head")}
+    out["env"] = {"changed": (a.fingerprints.get("env") != b.fingerprints.get("env"))}
+
+    # results
+    metrics: dict[str, Any] = {}
+    for key in sorted(set(a.metrics) | set(b.metrics)):
+        va = (a.metrics.get(key) or {}).get("final")
+        vb = (b.metrics.get(key) or {}).get("final")
+        row: dict[str, Any] = {"from": va, "to": vb}
+        if isinstance(va, (int, float)) and isinstance(vb, (int, float)):
+            row["delta"] = vb - va
+        metrics[key] = row
+    out["metrics"] = metrics
+    out["loss"] = {"from": a.last_loss, "to": b.last_loss}
+    out["steps"] = {"from": a.steps, "to": b.steps}
+    out["cost_usd"] = {"from": a.cost_usd, "to": b.cost_usd}
+    out["verdict"] = {"from": a.verdict, "to": b.verdict}
+    out["restarts"] = {"from": a.restarts, "to": b.restarts}
+    return out

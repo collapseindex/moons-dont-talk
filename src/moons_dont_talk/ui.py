@@ -24,19 +24,25 @@ Five stages, in the order the work happens:
 from __future__ import annotations
 
 import html
+import copy
 import json
 import threading
 import traceback
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Optional
-from urllib.parse import parse_qs, urlparse
+from typing import Any, Callable, Optional
+from urllib.parse import urlparse
 
 from . import __version__
-from .approval import APPROVED, NOT_IMPORTED, approve, status as approval_status, summarise
+from .config import TARGET_LOCAL, TARGETS
+from .ui_style import APP_CSS, THEME_INIT, THEME_SCRIPT
+from .pixel_art import feature_scene, pixel_scene, scene_card
+from .pages_setup import HELP_SCRIPT, setup_form
+from .pages_workflow import AFTER_EMPTY, PREFLIGHT_INTRO, TRAINING_INTRO, TRAINING_SCRIPT
+from .approval import APPROVED, approve, status as approval_status, summarise
 from .data import apply_edits, dinostomp_available, hf_fetch, hf_splits, stomp
-from .theme import MOON_CSS, REDUCED_MOTION, TOKENS, base_css, font_css, moon_svg, stars
+from .theme import base_css, moon_svg, stars
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -48,13 +54,22 @@ MAX_CLASSES = 60
 CLASS_HINTS = ("label", "class", "category", "target", "kind", "type", "source",
                "species", "split", "lang", "language", "intent", "sentiment", "answer")
 
+#: The permanent record of one model, in five categories. Not a wizard: there
+#: is no step 4 of 5, no order to march through, and nothing is locked until
+#: something earlier is finished. By the time somebody opens this app the run
+#: has usually been prepared by an agent, and what they want is the record.
+#: See docs/RESPEC.md.
 STAGES = [
-    ("dataset", "Dataset", "point at a file, look at the rows, run the checks"),
-    ("setup", "Setup", "pick the model and the numbers"),
-    ("preflight", "Preflight", "the gate, before anything expensive starts"),
-    ("training", "Training", "the run, live"),
-    ("after", "After", "the receipt, the dashboard, the checkpoints"),
+    ("data", "Data", "exactly what trained it"),
+    ("plan", "Plan", "what was resolved, and why"),
+    ("preflight", "Preflight", "what was proved, and what could not be"),
+    ("run", "Run", "what happened, as it happened"),
+    ("result", "Result", "whether it actually worked"),
 ]
+
+#: The names these categories had while the app was a wizard. Kept so a link
+#: somebody saved still lands somewhere.
+RENAMED = {"dataset": "data", "setup": "plan", "training": "run", "after": "result"}
 
 #: Not a stage. The five above are one job start to finish; this is every job
 #: you have run here, which is a different question and belongs off the path.
@@ -77,51 +92,31 @@ class Session:
     stop_flag: bool = False
     run_result: Any = None
     run_lines: list[str] = field(default_factory=list)
+    run_events: list[Any] = field(default_factory=list)
     run_error: Optional[str] = None
 
     @property
     def config_path(self) -> Path:
         return self.work_dir / "mdt.yaml"
 
-    def stage_done(self, name: str) -> bool:
-        if name == "dataset":
+    def recorded(self, name: str) -> bool:
+        """Whether this category has anything in it yet.
+
+        This is a fact about the record, not a permission. Every category is
+        reachable at any time: an empty one says what would fill it, which is
+        more use than a locked one saying to come back later.
+        """
+        if name == "data":
             return bool(self.dataset.get("ok"))
-        if name == "setup":
+        if name == "plan":
             if not self.config_path.exists():
                 return False
             return not approval_status(self.config_path).blocks_run
         if name == "preflight":
             return bool(self.gate and self.gate.get("ok") and self.gate.get("verdict") != "FAIL")
-        if name in ("training", "after"):
+        if name in ("run", "result"):
             return self.run_result is not None
         return False
-
-    def stage_ready(self, name: str) -> bool:
-        """Whether this step can be worked on yet.
-
-        A later stage is not hidden, because hiding it would leave someone
-        wondering what the tool even does. It is marked as waiting, and says
-        what it is waiting for, which is a different thing."""
-        order = [n for n, _, _ in STAGES]
-        if name not in order:
-            return True
-        i = order.index(name)
-        if i == 0:
-            return True
-        return self.stage_done(order[i - 1])
-
-    def waiting_on(self, name: str) -> str:
-        order = [n for n, _, _ in STAGES]
-        i = order.index(name) if name in order else 0
-        if i == 0 or self.stage_ready(name):
-            return ""
-        prev = order[i - 1]
-        return {
-            "dataset": "pick a dataset first",
-            "setup": "write the config first",
-            "preflight": "the gate has to pass first",
-            "training": "run it first",
-        }.get(prev, f"finish {prev} first")
 
 
 #: The session of last resort. A server carries its own (`server.session`), which
@@ -396,7 +391,7 @@ def find_trainers(work_dir: Path) -> list[dict[str, str]]:
 
 def checkpoints_on_disk(cfg: Any) -> list[dict[str, Any]]:
     """What is actually saved, read from the directory rather than from a log."""
-    from .run import STATE_FILE, latest_checkpoint_dir
+    from .run import STATE_FILE
 
     try:
         ckpt_dir = Path(cfg.run.checkpoint_dir) if cfg.run.checkpoint_dir else cfg.mdt_dir / "run" / "ckpt"
@@ -428,159 +423,69 @@ def checkpoints_on_disk(cfg: Any) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- pages
 def layout(active: str, body: str, session: Optional[Session]) -> str:
     nav = []
-    for i, (slug, title, blurb) in enumerate(STAGES, start=1):
-        done = session.stage_done(slug) if session else False
-        ready = session.stage_ready(slug) if session else (i == 1)
+    for slug, title, blurb in STAGES:
+        # A filled mark means this category holds something. It is not a step
+        # counter and not a permission: every entry is a live link always.
+        held = session.recorded(slug) if session else False
         cls = " active" if slug == active else ""
-        cls += " done" if done else (" waiting" if not ready else "")
-        tick = '<span class="tick">&#10003;</span>' if done else f'<span class="num">{i}</span>'
-        note = "" if ready else f' · {html.escape(session.waiting_on(slug))}'
+        cls += " done" if held else ""
+        mark = ('<span class="tick" title="recorded">&#10003;</span>' if held
+                else '<span class="num" aria-hidden="true"></span>')
+        current = ' aria-current="page"' if slug == active else ""
         nav.append(
-            f'<a class="step{cls}" href="/{slug}">{tick}'
+            f'<a class="step{cls}"{current} href="/{slug}">{mark}'
             f'<span class="lbl"><b>{html.escape(title)}</b>'
-            f'<em>{html.escape(blurb)}{note}</em></span></a>'
+            f'<em>{html.escape(blurb)}</em></span></a>'
         )
     side = "".join(
-        f'<a class="step side{" active" if slug == active else ""}" href="/{slug}">'
+        f'<a class="step side{" active" if slug == active else ""}"'
+        f' aria-current="{"page" if slug == active else "false"}" href="/{slug}">'
         f'<span class="num">&#9673;</span><span class="lbl"><b>{html.escape(title)}</b>'
         f"<em>{html.escape(blurb)}</em></span></a>"
         for slug, title, blurb in SIDE_PAGES
     )
     from .pages_dataset import CSS as DATASET_CSS
     where = session.work_dir if session else Path(".")
+    titles = dict((slug, title) for slug, title, _ in [*STAGES, *SIDE_PAGES])
+    stage_label = titles.get(active, active.title())
     return f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(active)} · mdt</title>
+<title>{html.escape(active.title())} · moons dont talk</title>
+<script>{THEME_INIT}</script>
 <link rel="stylesheet" href="/assets/base.css">
-<style>
-* {{ box-sizing:border-box; }}
-body {{ margin:0; background:var(--bg); color:var(--ink);
-       font:15px/1.6 Fredoka,ui-rounded,ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif;
-       display:flex; min-height:100vh; }}
-aside {{ width:260px; flex:none; background:var(--sky); border-right:1px solid var(--rule);
-        padding:20px 14px; position:relative; overflow:hidden; }}
-aside .brand {{ display:flex; align-items:center; gap:10px; margin:0 6px 22px;
-               position:relative; z-index:1; }}
-aside .brand b {{ font-size:15px; font-weight:600; letter-spacing:-0.01em; }}
-aside .brand em {{ display:block; font-style:normal; font-size:11px; color:var(--ink3); }}
-.step {{ display:flex; gap:11px; align-items:flex-start; padding:9px 10px; border-radius:7px;
-        text-decoration:none; color:var(--ink2); position:relative; z-index:1; margin-bottom:2px; }}
-.step:hover {{ background:var(--accent-soft); }}
-.step.active {{ background:var(--panel); color:var(--ink); box-shadow:0 1px 3px #0000000f; }}
-.step .num, .step .tick {{ flex:none; width:22px; height:22px; border-radius:50%;
-  display:grid; place-items:center; font-size:11px; font-weight:600;
-  background:var(--rule); color:var(--ink2); margin-top:1px; }}
-.step.done .tick {{ background:var(--pass); color:var(--bg); }}
-.step.waiting {{ opacity:.55; }}
-.step.waiting .num {{ background:transparent; border:1px dashed var(--ink3); color:var(--ink3); }}
-.waitbar {{ border-left:3px solid var(--warn); background:var(--panel); padding:10px 14px;
-           border-radius:0 6px 6px 0; margin-bottom:14px; font-size:14px; }}
-.step.active .num {{ background:var(--accent); color:var(--bg); }}
-.step .lbl b {{ font-size:14px; font-weight:600; display:block; }}
-.step .lbl em {{ font-style:normal; font-size:11.5px; color:var(--ink3); line-height:1.35;
-                display:block; margin-top:1px; }}
-.sep {{ height:1px; background:var(--rule); margin:12px 10px; position:relative; z-index:1; }}
-.step.side .num {{ background:transparent; color:var(--ink3); font-size:9px; }}
-.step.side.active .num {{ color:var(--accent); }}
-aside .foot {{ position:absolute; bottom:14px; left:20px; right:14px; font-size:11px;
-              color:var(--ink3); z-index:1; }}
-main {{ flex:1; padding:30px 34px 70px; max-width:1000px; }}
-h1 {{ font-size:24px; font-weight:600; margin:0 0 4px; letter-spacing:-0.01em; }}
-h2 {{ font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--ink2);
-     margin:30px 0 8px; font-weight:600; }}
-.lede {{ color:var(--ink2); margin:0 0 18px; max-width:64ch; }}
-.panel {{ background:var(--panel); border:1px solid var(--rule); border-radius:8px;
-         padding:16px; margin-bottom:14px; overflow-x:auto; }}
-label {{ display:block; font-size:12px; color:var(--ink3); margin:0 0 4px;
-        text-transform:uppercase; letter-spacing:.05em; }}
-input, select {{ font:inherit; font-size:14px; padding:9px 11px; border:1px solid var(--rule);
-  border-radius:6px; background:var(--bg); color:var(--ink); width:100%; }}
-input:focus, select:focus {{ outline:2px solid var(--accent); outline-offset:1px; }}
-.row {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px;
-       margin-bottom:12px; }}
-button {{ font:inherit; font-weight:600; font-size:14px; padding:10px 18px; border:0;
-  border-radius:6px; background:var(--accent); color:var(--bg); cursor:pointer; }}
-button:hover {{ filter:brightness(1.08); }}
-button[disabled] {{ opacity:.45; cursor:default; filter:none; }}
-button.ghost {{ background:transparent; color:var(--accent); border:1px solid var(--accent); }}
-table {{ width:100%; border-collapse:collapse; font-size:13px; }}
-th, td {{ text-align:left; padding:6px 9px; border-bottom:1px solid var(--rule);
-         vertical-align:top; max-width:340px; overflow:hidden; text-overflow:ellipsis;
-         white-space:nowrap; }}
-th {{ font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--ink3); }}
-td.mono, .mono {{ font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; }}
-.st {{ font-weight:600; font-size:11px; letter-spacing:.05em; white-space:nowrap; width:96px; }}
-.PASS {{ color:var(--pass); }} .WARN {{ color:var(--warn); }}
-.FAIL {{ color:var(--fail); }} .UNAVAILABLE, .NA {{ color:var(--na); }}
-.dot {{ display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px;
-       background:currentColor; vertical-align:middle; }}
-.note {{ font-size:12.5px; color:var(--ink3); }}
-.err {{ color:var(--fail); border-left:3px solid var(--fail); padding:8px 12px;
-       background:var(--panel); border-radius:0 6px 6px 0; }}
-.big {{ font-size:36px; font-weight:600; letter-spacing:-0.01em; font-variant-numeric:tabular-nums;
-       line-height:1; margin:6px 0; }}
-.hero {{ display:flex; gap:22px; align-items:center; background:var(--sky);
-        border:1px solid var(--rule); border-radius:8px; padding:20px; position:relative;
-        overflow:hidden; margin-bottom:16px; }}
-.hero > * {{ position:relative; z-index:1; }}
-.bar {{ height:10px; background:var(--track); border-radius:2px; overflow:hidden; margin-top:12px; }}
-.bar span {{ display:block; height:100%; background:var(--accent);
-   background-image:linear-gradient(90deg,transparent 0 6px,rgba(255,255,255,.22) 6px 8px);
-   background-size:8px 100%; animation:crawl 1.1s linear infinite; }}
-@keyframes crawl {{ to {{ background-position:8px 0; }} }}
-.tabs {{ display:flex; gap:6px; margin-bottom:14px; }}{DATASET_CSS}
-.tab {{ background:transparent; color:var(--ink2); border:1px solid var(--rule);
-       padding:7px 14px; font-size:13px; }}
-.tab.on {{ background:var(--accent); color:var(--bg); border-color:var(--accent); }}
-table.edit td, table.edit th {{ white-space:nowrap; }}
-table.edit td.drop, table.edit th.drop {{ width:44px; text-align:center; }}
-input.cell {{ padding:4px 6px; font-size:12.5px; min-width:90px; max-width:280px;
-             border:1px solid transparent; background:transparent; }}
-input.cell:hover {{ border-color:var(--rule); }}
-input.cell:focus {{ border-color:var(--accent); background:var(--bg); }}
-table.models td {{ vertical-align:middle; }}
-tr.click {{ cursor:pointer; }}
-tr.click:hover td {{ background:var(--accent-soft); }}
-td.num {{ text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }}
-.moon-xs {{ width:34px; height:34px; }}
-.moon-xs .px-void, .moon-xs .crisp {{ shape-rendering:crispEdges; }}
-.moon-xs .px-dark {{ fill:var(--moon-dark); }}
-.moon-xs .px-lit {{ fill:var(--moon-lit); }}
-.moon-xs .bloom {{ opacity:.8; }}
-.moon-xs .bloom .px-lit {{ fill:var(--moon-bloom); }}
-table.kv td {{ white-space:normal; }}
-table.kv td.k {{ color:var(--ink3); width:190px; font-size:12px; text-transform:uppercase;
-                letter-spacing:.04em; }}
-table.kv td.money {{ font-weight:600; color:var(--warn); }}
-.banner {{ border-left:3px solid var(--accent); background:var(--panel); padding:10px 14px;
-          border-radius:0 6px 6px 0; margin-bottom:12px; font-size:14px; }}
-.banner.stale {{ border-left-color:var(--fail); }}
-.dist-h {{ display:flex; justify-content:space-between; align-items:baseline; gap:12px;
-           margin-bottom:8px; }}
-.dist {{ display:grid; grid-template-columns:minmax(90px,190px) 1fr 52px 68px; gap:10px;
-        align-items:center; font-size:13px; padding:2px 0; }}
-.dist .k {{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink2); }}
-.dist .track {{ background:var(--track); border-radius:2px; height:14px; overflow:hidden; }}
-.dist .track i {{ display:block; height:100%; background:var(--accent); border-radius:2px;
-                 animation:grow .5s ease-out both; transform-origin:left; }}
-@keyframes grow {{ from {{ transform:scaleX(0); }} }}
-.dist .v {{ text-align:right; font-variant-numeric:tabular-nums; font-weight:600; }}
-.dist .n {{ text-align:right; font-variant-numeric:tabular-nums; color:var(--ink3);
-           font-size:12px; }}
-pre {{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; white-space:pre-wrap;
-      margin:0; color:var(--ink2); max-height:320px; overflow:auto; }}
-</style></head><body>
+<style>{APP_CSS}
+{DATASET_CSS}</style></head><body>
+<a class="skip-link" href="#workspace-main">Skip to workspace</a>
 <aside>
   {stars(3, 26)}
-  <div class="brand">{moon_svg(0.62, True, "moon-sm")}
-    <div><b>moons-dont-talk</b><em>v{__version__} · {html.escape(str(where))}</em></div></div>
+  <div class="brand">{pixel_scene("brand")}
+    <div><b>moons dont talk</b><em>Moons don't talk. Receipts do.</em></div></div>
+  <div class="nav-label">This model</div>
+  <nav aria-label="Record">
   {"".join(nav)}
+  </nav>
   <div class="sep"></div>
+  <div class="nav-label">Your work</div>
   {side}
-  <div class="foot">Serving on {HOST} only. Nothing is uploaded anywhere.</div>
+  <div class="foot"><span class="local-dot" aria-hidden="true"></span> Local workspace
+    <p>Files stay on this machine.</p><span class="version">v{__version__}</span></div>
 </aside>
-<main>{body}</main>
+<div class="workspace">
+  <header class="workspace-bar">
+    <div class="workspace-name"><span class="workspace-label">Workspace</span>
+      <b title="{html.escape(str(where))}">{html.escape('moons dont talk' if where.name == 'moons-dont-talk' else (where.name or 'Current directory'))}</b></div>
+    <div class="appearance"><label for="appearance">Appearance</label>
+      <select id="appearance" aria-label="Appearance">
+        <option value="system">System</option><option value="dark">Dark</option>
+        <option value="light">Light</option>
+      </select></div>
+  </header>
+  <main id="workspace-main" tabindex="-1">
+    <div class="eyebrow">{stage_label}</div>{body}
+  </main>
+</div>
+<script>{THEME_SCRIPT}</script>
 <script>
 // Controls say what they do with data-fn / data-go and this dispatches them.
 // Nothing writes JavaScript inside an HTML attribute: that is how a quote once
@@ -602,16 +507,16 @@ document.addEventListener('change', function (ev) {{
 </body></html>"""
 
 
-def page_dataset(s: Session) -> str:
+def page_data(s: Session) -> str:
     from . import pages_dataset as pd
 
     ok, note = dinostomp_available()
     autoload = str(s.dataset.get("path", "")) if s.dataset.get("ok") else ""
-    body = pd.markup(str(s.dataset.get("path", "")), ok, note)
+    body = pd.markup(ok, note)
     battery = ('<button class="ghost" data-act="battery">Run the full battery</button>'
                f'<span class="note" style="margin-left:10px">{html.escape(note)}</span>'
                if ok else f'<span class="note">{html.escape(note)}</span>')
-    return layout("dataset", body + f"<script>{pd.script(battery, autoload)}</script>", s)
+    return layout("data", body + f"<script>{pd.script(battery, autoload)}</script>", s)
 
 
 def page_review(s: Session, st) -> str:
@@ -646,7 +551,7 @@ def page_review(s: Session, st) -> str:
     note = f'<p class="note">Note from the author: {html.escape(imp["note"])}</p>' if imp.get("note") else ""
     err = f'<div class="err">{html.escape(problem)}</div>' if problem else ""
 
-    body = f"""<h1>2 · Review</h1>
+    body = f"""<span class="flight-tag">NEEDS REVIEW</span><h1>Plan</h1>
 <p class="lede">This job was written by <b>{html.escape(str(imp.get("by", "someone else")))}</b>
 and imported on {html.escape(str(imp.get("imported_at", "an unknown date")))}. Nothing will run
 until you say so. Read the numbers, especially the last three.</p>
@@ -659,7 +564,7 @@ until you say so. Read the numbers, especially the last three.</p>
   <div class="row" style="grid-template-columns:1fr auto auto; align-items:end">
     <div><label for="who">Your name, for the record</label><input id="who" placeholder="alex"></div>
     <button data-fn="ok">Approve this run</button>
-    <a href="/dataset"><button class="ghost" type="button">Not yet</button></a>
+    <a href="/data"><button class="ghost" type="button">Not yet</button></a>
   </div>
   <p class="note" style="margin:12px 0 0">Approval is bound to the exact bytes above. Change one
   number afterwards and it voids itself, naming the field that moved. It is a record of what you
@@ -677,25 +582,23 @@ window.ok = async function () {{
     : '<div class="err">' + j.error + '</div>';
 }}
 </script>"""
-    return layout("setup", body, s)
+    return layout("plan", body, s)
 
 
-def page_setup(s: Session) -> str:
+def page_plan(s: Session) -> str:
     if s.config_path.exists():
         st = approval_status(s.config_path)
         if st.blocks_run:
             return page_review(s, st)
     c = s.config
     train = c.get("train", {})
-    params = c.get("params", {})
-    req = c.get("requirements", {})
-    econ = c.get("economics", {})
 
     def val(x, default=""):
         return html.escape(str(x if x is not None else default))
 
     found = find_trainers(s.work_dir)
     if found:
+        custom = bool(train.get("trainer") and train["trainer"] not in {f["spec"] for f in found})
         opts = "".join(
             f'<option value="{html.escape(f["spec"])}"'
             f'{" selected" if f["spec"] == train.get("trainer") else ""}>'
@@ -703,17 +606,16 @@ def page_setup(s: Session) -> str:
             for f in found
         )
         trainer_field = (
-            f'<label for="trainer">Trainer (found in {html.escape(str(s.work_dir.name))})</label>'
             f'<select id="trainer">{opts}'
-            f'<option value="__other__">something else…</option></select>'
-            f'<input id="trainer_other" style="margin-top:6px;display:none" '
-            f'placeholder="module:Class">'
+            f'<option value="__other__"{" selected" if custom else ""}>Custom trainer…</option></select>'
+            f'<input id="trainer_other" aria-label="Custom trainer module and class" '
+            f'aria-describedby="help-trainer" style="margin-top:8px;display:{"block" if custom else "none"}" '
+            f'value="{val(train.get("trainer")) if custom else ""}" placeholder="module:Class">'
         )
         found_note = (f'<p class="note">Found by reading the files, not by importing them: '
                       f'{len(found)} trainer(s). Listing what is here should not run it.</p>')
     else:
-        trainer_field = (f'<label for="trainer">Trainer (module:Class)</label>'
-                         f'<input id="trainer" value="{val(train.get("trainer"), "")}" '
+        trainer_field = (f'<input id="trainer" value="{val(train.get("trainer"), "")}" '
                          f'placeholder="my_trainer:MyTrainer">')
         found_note = ('<p class="note">No <span class="mono">Trainer</span> subclass found in this '
                       'directory. Write one (five methods) or point at a module elsewhere.</p>')
@@ -730,55 +632,12 @@ def page_setup(s: Session) -> str:
     if model_name and ("/" not in model_name or Path(model_name).exists()):
         source = "local"
 
-    body = f"""<h1>2 · Setup</h1>
-<p class="lede">The model and the numbers. This writes <span class="mono">mdt.yaml</span>
-into the working directory; everything after this reads that file, so you can edit it by
-hand instead if you would rather.</p>
-<div class="panel">
-  <h2 style="margin-top:0">What trains</h2>
-  <div class="row">
-    <div>{trainer_field}</div>
-  </div>
-  {found_note}
-  {ds_note}
-  <h2>What it starts from</h2>
-  <div class="row">
-    <div><label for="msource">Where the model comes from</label>
-      <select id="msource" data-fn-change="srcChanged">
-        <option value="hf"{" selected" if source == "hf" else ""}>Hugging Face repo</option>
-        <option value="local"{" selected" if source == "local" else ""}>a path on this machine</option>
-        <option value="api">an API endpoint</option>
-        <option value="none">nothing; the trainer builds it</option>
-      </select></div>
-    <div><label for="model" id="mlabel">Model</label>
-      <input id="model" value="{val(model_name)}" placeholder="org/model"></div>
-    <div><label for="rev">Revision (a commit hash, not "main")</label>
-      <input id="rev" value="{val((c.get('model') or {}).get('revision'))}"
-             placeholder="leave empty and the gate warns"></div>
-  </div>
-  <h2>Numbers</h2>
-  <div class="row">
-    <div><label for="steps">Max steps</label><input id="steps" type="number" value="{val(train.get('max_steps'), 400)}"></div>
-    <div><label for="batch">Batch size</label><input id="batch" type="number" value="{val(train.get('per_device_batch_size'), 8)}"></div>
-    <div><label for="accum">Gradient accumulation</label><input id="accum" type="number" value="{val(train.get('grad_accum'), 1)}"></div>
-    <div><label for="lr">Learning rate</label><input id="lr" value="{val(train.get('learning_rate'), '2e-4')}"></div>
-    <div><label for="ckpt">Checkpoint every</label><input id="ckpt" type="number" value="{val(train.get('checkpoint_every'), 50)}"></div>
-    <div><label for="seed">Seed</label><input id="seed" type="number" value="{val((c.get('run') or {}).get('seed'), 0)}"></div>
-  </div>
-  <h2>Budget, which the run enforces rather than estimates</h2>
-  <div class="row">
-    <div><label for="hours">Max hours</label><input id="hours" value="{val(req.get('max_hours'), 4)}"></div>
-    <div><label for="cost">Max dollars</label><input id="cost" value="{val(req.get('max_cost_usd'), 20)}"></div>
-    <div><label for="rate">GPU $/hour</label><input id="rate" value="{val(econ.get('gpu_hourly_usd'), 2.10)}"></div>
-    <div><label for="out">Output directory</label><input id="out" value="{val(train.get('output_dir'), 'runs/exp1')}"></div>
-  </div>
-  <h2>Anything your trainer reads from <span class="mono">ctx.get(...)</span></h2>
-  <div><label for="extra">params, as JSON</label>
-    <input id="extra" class="mono" value='{html.escape(json.dumps(params or {"rank": 16}))}'></div>
-  <p style="margin-top:16px"><button data-fn="save">Write mdt.yaml</button>
-     <span id="saved" class="note"></span></p>
-</div>
-<div id="preview"></div>
+    # Counting is cheap and local; a page that shows the number cannot be wrong
+    # about it in the way a page that asks you to remember it can.
+    from .checks.env import detect_gpus
+    seen, _how = detect_gpus()
+
+    body = setup_form(c, trainer_field, found_note, ds_note, source, seen) + f"""
 <script>
 window.srcChanged = function () {{
   const src = v('msource');
@@ -803,6 +662,7 @@ window.save = async function () {{
     max_steps: +v('steps'), batch: +v('batch'), grad_accum: +v('accum'),
     learning_rate: v('lr'), checkpoint_every: +v('ckpt'), seed: +v('seed'),
     max_hours: v('hours'), max_cost_usd: v('cost'), gpu_hourly_usd: v('rate'),
+    devices: +v('devices'), target: v('target'), device_name: v('device_name'),
     output_dir: v('out'), params: v('extra'),
     dataset: {json.dumps(s.dataset.get("path", ""))}
   }};
@@ -825,11 +685,15 @@ function v(id) {{ const e = document.getElementById(id); return e ? e.value.trim
 }})();
 function esc(x) {{ return String(x).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}})[c]); }}
 </script>"""
-    return layout("setup", body, s)
+    return layout("plan", body + "<script>" + HELP_SCRIPT + "</script>", s)
 
 
+#: Every phase a finding can carry, in the order the gate works through them.
+#: The Preflight page groups by this, so a phase missing here is a check that
+#: ran and produced a finding nobody ever sees. test_pages guards it.
 PHASE_TITLES = {
     "plan": "Your data, your config, your machine",
+    "memory": "What fits on this machine",
     "canary": "A short real run",
     "checkpoint": "Proving the checkpoint",
     "economics": "What it will cost",
@@ -837,18 +701,58 @@ PHASE_TITLES = {
 }
 
 
+#: Words for what an event is, in the timeline. A note is a thing that happened,
+#: a warning is a thing the supervisor had to work around, and a failure is the
+#: reason something stopped.
+EVENT_WORDS = {"note": "", "warn": "worked around", "fail": "stopped it"}
+
+
+def _clock(seconds: float) -> str:
+    """Elapsed time as mm:ss, or h:mm:ss once a run is long enough to need it."""
+    total = int(seconds)
+    h, rest = divmod(total, 3600)
+    m, sec = divmod(rest, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}"
+
+
+def event_timeline(events: list[dict[str, Any]], empty: str) -> str:
+    """The run as a list of decisions, each opening onto what it was based on.
+
+    Every line here was already a decision the supervisor made for a stated
+    reason. They were printed and scrolled away, and the numbers behind them
+    were never written down at all.
+    """
+    if not events:
+        return f'<div class="panel note">{html.escape(empty)}</div>'
+
+    rows = []
+    for e in events:
+        level = str(e.get("level") or "note")
+        level = level if level in EVENT_WORDS else "note"
+        step = e.get("step")
+        at = _clock(float(e.get("at_s") or 0.0))
+        where = f'<span class="ev-step">step {step:,}</span>' if isinstance(step, int) else ""
+        evidence = e.get("evidence") or {}
+        facts = "".join(
+            f'<tr><td class="k">{html.escape(str(k))}</td>'
+            f'<td class="mono">{html.escape("null" if v is None else str(v))}</td></tr>'
+            for k, v in evidence.items()
+        )
+        body = (f'<table class="kv"><tbody>{facts}</tbody></table>' if facts
+                else '<p class="note">Nothing else was recorded.</p>')
+        rows.append(
+            f'<details class="ev ev-{level}">'
+            f'<summary><span class="ev-at mono">{at}</span>'
+            f'<span class="ev-dot" aria-hidden="true"></span>'
+            f'<span class="ev-what">{html.escape(str(e.get("summary") or e.get("kind") or ""))}</span>'
+            f'{where}<span class="ev-kind mono">{html.escape(str(e.get("kind") or ""))}</span>'
+            f'</summary><div class="ev-body">{body}</div></details>'
+        )
+    return f'<div class="timeline">{"".join(rows)}</div>'
+
+
 def page_preflight(s: Session) -> str:
-    body = """<h1>3 · Preflight</h1>
-<p class="lede">Two depths. The quick pass reads your data, config and machine and
-touches no GPU. The full gate also launches your trainer for a few real steps, writes
-a checkpoint, restores it in a fresh process, and projects the cost, then issues a
-receipt. The full one is the one that catches a trainer that does not run.</p>
-<div class="panel">
-  <button data-fn="gate" data-arg="">Quick pass</button>
-  <button class="ghost" data-fn="gate" data-arg="full" style="margin-left:8px">Full gate, with the canary</button>
-  <span class="note" id="hint" style="margin-left:10px">reads mdt.yaml from the working directory</span>
-</div>
-<div id="out"></div>
+    body = PREFLIGHT_INTRO + """
 <script>
 let poll = null;
 window.gate = async function (arg) {
@@ -881,8 +785,8 @@ async function check() {
   if (j.receipt) h += '<br><span class="note">receipt <span class="mono">' + esc(j.receipt)
     + '</span> &middot; bound to your data, config, code and environment</span>';
   h += '</div>';
-  if (j.verdict !== 'FAIL') h += '<p><a href="/training"><button>Next: train &rarr;</button></a></p>';
-  else h += '<p class="note">Fix the FAIL rows and run it again. Nothing was launched.</p>';
+  if (j.verdict !== 'FAIL') h += '<p><a href="/run"><button>Next: train &rarr;</button></a></p>';
+  else h += '<p class="note">Fix the FAIL rows and run the check again before starting training.</p>';
   out.innerHTML = h;
 }
 function esc(x) { return String(x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]); }
@@ -890,60 +794,14 @@ function esc(x) { return String(x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&l
     return layout("preflight", body, s)
 
 
-def page_training(s: Session) -> str:
-    body = """<h1>4 · Training</h1>
-<p class="lede">The run. mdt drives the steps, writes checkpoints, picks the run back up
-from one if the process dies, stops at your budget, and kills it if it hangs.</p>
-<div id="hero"></div>
-<div class="panel">
-  <button id="go" data-fn="start">Start the run</button>
-  <button id="stop" class="ghost" data-fn="halt" style="margin-left:8px" disabled>Stop</button>
-  <span class="note" style="margin-left:10px" id="hint">the gate runs again first</span>
-</div>
-<div id="charts"></div>
-<div id="ckpts"></div>
-<h2>Log</h2><div class="panel"><pre id="log">not started</pre></div>
-<script>
-let timer = null;
-window.start = async function () {
-  document.getElementById('go').disabled = true;
-  document.getElementById('stop').disabled = false;
-  document.getElementById('hint').textContent = 'running…';
-  await fetch('/api/train', {method:'POST'});
-  timer = setInterval(poll, 1500); poll();
-}
-window.halt = async function () {
-  document.getElementById('stop').disabled = true;
-  document.getElementById('hint').textContent = 'stopping after the current step…';
-  await fetch('/api/train/stop', {method:'POST'});
-}
-async function poll() {
-  const j = await (await fetch('/api/train/status')).json();
-  document.getElementById('log').textContent = j.lines.join('\\n') || 'starting…';
-  document.getElementById('hero').innerHTML = j.hero || '';
-  document.getElementById('charts').innerHTML = j.charts || '';
-  document.getElementById('ckpts').innerHTML = j.checkpoints || '';
-  if (j.running) { document.getElementById('go').disabled = true;
-                   document.getElementById('stop').disabled = false; }
-  if (j.done) {
-    clearInterval(timer);
-    document.getElementById('stop').disabled = true;
-    document.getElementById('hint').textContent = j.error ? ('failed: ' + j.error) : 'finished';
-    document.getElementById('hero').innerHTML +=
-      '<p><a href="/after"><button>See the receipt &rarr;</button></a></p>';
-  }
-}
-poll();
-</script>"""
-    return layout("training", body, s)
+def page_run(s: Session) -> str:
+    return layout("run", TRAINING_INTRO + "<script>" + TRAINING_SCRIPT + "</script>", s)
 
 
-def page_after(s: Session) -> str:
+def page_result(s: Session) -> str:
     r = s.run_result
     if r is None:
-        inner = ('<div class="panel note">No run yet. Stage 4 is where that happens, and this '
-                 "page is where it is judged afterwards.</div>")
-        return layout("after", f"<h1>5 · After</h1>{inner}", s)
+        return layout("result", AFTER_EMPTY, s)
 
     summ = r.summary()
     rec = r.receipt or {}
@@ -1008,17 +866,23 @@ def page_after(s: Session) -> str:
 
     dash = ('<a href="/dashboard" target="_blank"><button>Open the dashboard</button></a>'
             if r.dashboard_path else "")
+    # The receipt keeps the events, so this reads the same after a restart of
+    # the app as it did while the run was going.
+    timeline = event_timeline(
+        summ.get("events") or [],
+        "This run predates the timeline, so its decisions were only ever logged.",
+    )
 
-    inner = f"""<div class="hero">{stars(9, 30)}{moon_svg(
+    inner = scene_card("after", "Every run leaves a receipt.", "Inspect the outcome. Keep the evidence.") + f"""<div class="hero">{stars(9, 30)}{moon_svg(
         (summ["steps_reached"] / summ["target_steps"]) if summ.get("target_steps") else 1.0, False)}
   <div><div class="big">{summ["steps_reached"]:,}{f' / {summ["target_steps"]:,}' if summ.get("target_steps") else ""}
     <span style="font-size:14px;color:var(--ink3)">steps</span></div>
     <p class="note">{verdict_line}</p></div></div>
 
-<h2>What it cost</h2><div class="panel"><div class="row">{econ}</div></div>
+<h2>The run in numbers</h2><div class="after-metrics">{econ}</div>
 
-<h2>The receipt</h2>
-<div class="panel">
+<h2>Your receipt</h2>
+<div class="panel receipt-panel">
   <p>Receipt <span class="mono">{html.escape(str(rec.get("receipt_id", "none")))}</span>,
   bound to your data, config, code and environment.
   {"Verifying re-derives all four and reports which one moved." if rec else ""}</p>
@@ -1029,11 +893,14 @@ def page_after(s: Session) -> str:
 
 {ck_html}
 
+<h2>What the supervisor did, and why</h2>
+{timeline}
+
 <h2>Every check, from preflight through the run</h2>
 <div class="panel"><table><tbody>{rows}</tbody></table></div>
 
-<h2>What now</h2>
-<div class="panel note">
+<h2>Where to go next</h2>
+<div class="after-next note">
   <p><b>Score it on held-out data.</b> Falling loss means the optimizer worked, not that the
   model learned what you wanted. Nothing on this page is evidence of quality, and the receipt
   does not claim to be.</p>
@@ -1058,7 +925,10 @@ window.verify = async function () {{
   out.innerHTML = h;
 }}
 </script>"""
-    return layout("after", f"<h1>5 · After</h1>{inner}", s)
+    return layout("result", '<h1>Result</h1>'
+                  '<p class="lede">Whether it actually worked: what happened, what it cost, '
+                  'and the evidence to check both.</p>'
+                  + '<div class="after-report">' + inner + "</div>", s)
 
 
 def _fmt(v: Any, digits: int = 4) -> str:
@@ -1075,46 +945,75 @@ def page_models(s: Session) -> str:
 
     models = scan(s.work_dir)
     if not models:
-        body = """<h1>Models</h1>
-<p class="lede">Nothing here yet. Every finished run writes a receipt, and this page reads
-them back, so a model appears here the moment stage 4 finishes one.</p>
-<div class="panel note">Looked under <span class="mono">{where}</span> and found no run
-receipts. A gate on its own does not count as a model; it has not trained anything.</div>""".format(
-            where=html.escape(str(s.work_dir)))
+        body = ('<h1>Models</h1><p class="lede">Your runs leave a trail. Find the models, '
+                'checkpoints, and receipts behind them here.</p>'
+                '<section class="after-empty models-empty">' + feature_scene("library")
+                + '<span class="flight-tag">A LITTLE SPACE FOR YOUR NEXT BIG IDEA</span>'
+                '<h2>Your model collection starts with a run.</h2>'
+                '<p>No run receipts in this workspace yet. Once a training run writes one, '
+                'it appears here. A preflight check alone does not create a trained model.</p>'
+                '<a class="workflow-link" href="/plan">Set up a run →</a>'
+                '<a href="/run">Go to Training</a></section>')
         return layout("models", body, s)
+
+    from .registry import families
 
     cols = metric_names(models)[:3]
     head = "".join(f"<th>{html.escape(c)}</th>" for c in cols)
+    grouped = families(models)
+    span = 9 + len(cols)
 
     rows = []
-    for m in models:
-        mcells = ""
-        for c in cols:
-            info = m.metrics.get(c)
-            mcells += (f'<td class="num" title="lowest {_fmt(info["min"])} at step {info["min_step"]}, '
-                       f'highest {_fmt(info["max"])} at step {info["max_step"]}">'
-                       f'{_fmt(info["final"])}</td>') if info else "<td>—</td>"
-        status = ("PASS" if m.verdict == "PASS" else "WARN" if m.verdict == "WARN" else "FAIL")
-        steps = (f'{m.steps:,}' if m.steps is not None else "—")
-        if m.target_steps:
-            steps += f' <span class="note">/ {m.target_steps:,}</span>'
-        rows.append(
-            f'<tr data-go="/models/{html.escape(m.receipt_id)}" class="click">'
-            f'<td>{moon_svg(m.progress, False, "moon-xs")}</td>'
-            f'<td><b>{html.escape(m.label)}</b><br>'
-            f'<span class="note mono">{html.escape(m.receipt_id)}</span></td>'
-            f'<td>{html.escape(m.when[:16].replace("T", " "))}</td>'
-            f"<td>{steps}</td>"
-            f'<td class="num">{_fmt(m.last_loss)}</td>'
-            f"{mcells}"
-            f'<td class="num">{("$%.2f" % m.cost_usd) if m.cost_usd is not None else "—"}</td>'
-            f'<td class="num">{m.wall_s / 3600:.2f} h</td>'
-            f'<td class="st {status}"><span class="dot"></span>{html.escape(m.verdict)}</td>'
-            f'<td class="st {"PASS" if m.weights_exist else "NA"}">'
-            f'{("%d ckpt" % len(m.checkpoint_steps)) if m.weights_exist else "gone"}</td>'
-            f"</tr>"
-        )
+    for family, group in grouped.items():
+        if len(grouped) > 1 or len(group) > 1:
+            versions = ", ".join(m.version for m in group if m.version)
+            rows.append(
+                f'<tr class="family"><td colspan="{span}"><b>{html.escape(family)}</b>'
+                f'<span class="note"> {len(group)} run(s)'
+                + (f" &middot; {html.escape(versions)}" if versions else "")
+                + "</span></td></tr>"
+            )
+        rows.extend(_model_row(m, cols) for m in group)
 
+    body = _models_body(models, cols, head, rows)
+    return layout("models", body.replace("</p>", "</p>" + scene_card(
+        "library", "Your model shelf.", "Runs, weights, and the records behind them."), 1), s)
+
+
+def _model_row(m: Any, cols: list[str]) -> str:
+    """One run, as a row. A version name is what a person called it, so it wins
+    over the trainer spec when there is one."""
+    mcells = ""
+    for c in cols:
+        info = m.metrics.get(c)
+        mcells += (f'<td class="num" title="lowest {_fmt(info["min"])} at step {info["min_step"]}, '
+                   f'highest {_fmt(info["max"])} at step {info["max_step"]}">'
+                   f'{_fmt(info["final"])}</td>') if info else "<td>—</td>"
+    status = ("PASS" if m.verdict == "PASS" else "WARN" if m.verdict == "WARN" else "FAIL")
+    steps = (f'{m.steps:,}' if m.steps is not None else "—")
+    if m.target_steps:
+        steps += f' <span class="note">/ {m.target_steps:,}</span>'
+    named = (f'<b>{html.escape(m.version)}</b> <span class="note">{html.escape(m.label)}</span>'
+             if m.version else f"<b>{html.escape(m.label)}</b>")
+    return (
+        f'<tr data-go="/models/{html.escape(m.receipt_id)}" class="click">'
+        f'<td>{moon_svg(m.progress, False, "moon-xs")}</td>'
+        f'<td>{named}<br>'
+        f'<span class="note mono">{html.escape(m.receipt_id)}</span></td>'
+        f'<td>{html.escape(m.when[:16].replace("T", " "))}</td>'
+        f"<td>{steps}</td>"
+        f'<td class="num">{_fmt(m.last_loss)}</td>'
+        f"{mcells}"
+        f'<td class="num">{("$%.2f" % m.cost_usd) if m.cost_usd is not None else "—"}</td>'
+        f'<td class="num">{m.wall_s / 3600:.2f} h</td>'
+        f'<td class="st {status}"><span class="dot"></span>{html.escape(m.verdict)}</td>'
+        f'<td class="st {"PASS" if m.weights_exist else "NA"}">'
+        f'{("%d ckpt" % len(m.checkpoint_steps)) if m.weights_exist else "gone"}</td>'
+        f"</tr>"
+    )
+
+
+def _models_body(models: list[Any], cols: list[str], head: str, rows: list[str]) -> str:
     total_cost = sum(m.cost_usd or 0 for m in models)
     total_hours = sum(m.wall_s for m in models) / 3600
     kept = sum(1 for m in models if m.weights_exist)
@@ -1142,13 +1041,175 @@ run, so this cannot drift from what happened.</p>
   <p><b>"weights: gone"</b> means the checkpoints were deleted after the run. The receipt still
   describes what happened; there is just nothing left to serve.</p>
 </div>"""
+    return body
+
+
+def _pair(row: dict[str, Any], fmt: Callable[[Any], str] = str) -> str:
+    """One before-and-after cell. Nothing here interprets the change."""
+    a = row.get("from")
+    b = row.get("to")
+    if a == b:
+        return f'<span class="same">{html.escape(fmt(a))}</span>'
+    return (f'<span class="was">{html.escape(fmt(a))}</span>'
+            f'<span class="arrow" aria-hidden="true">→</span>'
+            f'<span class="now">{html.escape(fmt(b))}</span>')
+
+
+def _num(v: Any) -> str:
+    if v is None:
+        return "not recorded"
+    if isinstance(v, float):
+        return _fmt(v)
+    if isinstance(v, int):
+        return f"{v:,}"
+    return str(v)
+
+
+def page_diff(s: Session, left: str, right: str) -> str:
+    """What changed between two runs, and nothing about why.
+
+    Every row is a measurement taken from two receipts. The page states no
+    cause, because a hypothesis set in the same type as a measurement is how a
+    record stops being worth anything. See docs/RESPEC.md.
+    """
+    from .registry import diff, scan
+
+    models = {m.receipt_id: m for m in scan(s.work_dir)}
+    a, b = models.get(left), models.get(right)
+    if a is None or b is None:
+        missing = left if a is None else right
+        return layout("models", "<h1>Not found</h1><div class='panel note'>No receipt "
+                                f"<span class='mono'>{html.escape(missing)}</span> under "
+                                f"{html.escape(str(s.work_dir))}.</div>", s)
+
+    d = diff(a, b)
+    snap = d["data"]
+
+    data_rows = [f'<tr><td class="k">changed</td><td>{"yes" if snap["changed"] else "no"}</td></tr>']
+    if "rows" in snap:
+        delta = snap.get("rows_delta")
+        sign = f' <span class="note">({delta:+,} rows)</span>' if isinstance(delta, int) else ""
+        data_rows.append(f'<tr><td class="k">rows</td><td>{_pair(snap["rows"], _num)}{sign}</td></tr>')
+    for key, label in (("id", "snapshot"), ("path", "file"), ("bytes", "size")):
+        if key in snap:
+            data_rows.append(f'<tr><td class="k">{label}</td><td>{_pair(snap[key], _num)}</td></tr>')
+
+    cfg_rows = "".join(
+        f'<tr><td class="k mono">{html.escape(k)}</td><td>{_pair(v, _num)}</td></tr>'
+        for k, v in d["config"].items()) or (
+        '<tr><td colspan="2" class="note">Nothing in the config moved.</td></tr>')
+    if "effective_batch" in d:
+        cfg_rows += ('<tr><td class="k">effective batch</td><td>'
+                     f'{_pair(d["effective_batch"], _num)}'
+                     '<span class="note"> batch x accumulation x devices</span></td></tr>')
+
+    metric_rows = "".join(
+        f'<tr><td class="k mono">{html.escape(k)}</td><td>{_pair(v, _num)}'
+        + (f'<span class="note"> {v["delta"]:+.4g}</span>' if isinstance(v.get("delta"), (int, float)) else "")
+        + "</td></tr>"
+        for k, v in d["metrics"].items()) or (
+        '<tr><td colspan="2" class="note">Neither run reported a metric to compare.</td></tr>')
+
+    outcome = "".join(
+        f'<tr><td class="k">{label}</td><td>{_pair(d[key], _num)}</td></tr>'
+        for key, label in (("steps", "steps"), ("loss", "final loss"),
+                           ("cost_usd", "cost"), ("verdict", "verdict"),
+                           ("restarts", "restarts")))
+
+    env_note = []
+    if d["code"]["changed"]:
+        env_note.append(f'<tr><td class="k">code</td><td>{_pair(d["code"], _num)}</td></tr>')
+    if d["env"]["changed"]:
+        env_note.append('<tr><td class="k">environment</td><td>the installed packages differ'
+                        '</td></tr>')
+    env_rows = "".join(env_note) or (
+        '<tr><td colspan="2" class="note">Same code and the same environment.</td></tr>')
+
+    def name(m: Any) -> str:
+        return html.escape(m.version or m.label)
+
+    body = f"""<h1>{name(a)} &rarr; {name(b)}</h1>
+<p class="lede">What changed between two runs, read off their receipts. Every row is a
+measurement. Nothing here says which change produced which result: that is a question the
+record can inform and cannot answer.</p>
+<div class="diff-heads">
+  <div><label>from</label><b>{name(a)}</b>
+    <p class="note mono">{html.escape(a.receipt_id)}</p>
+    <p class="note">{html.escape(a.when[:16].replace("T", " "))}</p></div>
+  <div><label>to</label><b>{name(b)}</b>
+    <p class="note mono">{html.escape(b.receipt_id)}</p>
+    <p class="note">{html.escape(b.when[:16].replace("T", " "))}</p></div>
+</div>
+
+<h2>Data</h2>
+<div class="panel"><table class="kv diff"><tbody>{"".join(data_rows)}</tbody></table></div>
+
+<h2>Settings</h2>
+<div class="panel"><table class="kv diff"><tbody>{cfg_rows}</tbody></table></div>
+
+<h2>Metrics the trainer reported</h2>
+<div class="panel"><table class="kv diff"><tbody>{metric_rows}</tbody></table></div>
+
+<h2>Outcome</h2>
+<div class="panel"><table class="kv diff"><tbody>{outcome}</tbody></table></div>
+
+<h2>Code and environment</h2>
+<div class="panel"><table class="kv diff"><tbody>{env_rows}</tbody></table></div>
+
+<div class="panel note"><p><b>A difference is not a cause.</b> Two runs usually differ in more
+than one way, and the one you notice is not necessarily the one that mattered. To test a
+suspicion, change that one thing and run it again: the next diff is the experiment.</p></div>
+<p><a href="/models"><button class="ghost">Back to Models</button></a></p>"""
     return layout("models", body, s)
+
+
+def lineage_block(s: Session, m: Any, models: list[Any]) -> str:
+    """Where a run sits in its family, and what it can be compared against."""
+    from .registry import ancestry, children, family_of
+
+    chain = ancestry(models, m.receipt_id)
+    kin = children(models, m.receipt_id)
+    family = family_of(m)
+
+    steps = []
+    for other in chain:
+        here = other.receipt_id == m.receipt_id
+        label = html.escape(other.version or other.label)
+        steps.append(
+            f'<span class="lin-node{" here" if here else ""}">'
+            + (label if here else f'<a href="/models/{html.escape(other.receipt_id)}">{label}</a>')
+            + "</span>")
+    for other in kin:
+        steps.append(f'<span class="lin-node child">'
+                     f'<a href="/models/{html.escape(other.receipt_id)}">'
+                     f'{html.escape(other.version or other.label)}</a></span>')
+    trail = ('<div class="lineage">' + '<span class="lin-link" aria-hidden="true">&rarr;</span>'.join(steps)
+             + "</div>") if len(steps) > 1 else ""
+
+    others = [o for o in models if o.receipt_id != m.receipt_id and family_of(o) == family]
+    compare = "".join(
+        f'<a class="ghost-link" href="/models/{html.escape(m.receipt_id)}/vs/'
+        f'{html.escape(o.receipt_id)}">{html.escape(o.version or o.label)}'
+        f' <span class="note">{html.escape(o.when[:10])}</span></a>'
+        for o in others[:8])
+
+    if not trail and not compare:
+        return ('<div class="panel note">This is the only run of <b>'
+                + html.escape(family) + '</b> in this workspace. Declare '
+                '<span class="mono">lineage.parent</span> on the next one and they join up.</div>')
+    return (f'<div class="panel"><label>Family</label><p><b>{html.escape(family)}</b>'
+            + (f' &middot; <span class="note">{html.escape(m.version)}</span>' if m.version else "")
+            + "</p>" + trail
+            + (f'<label style="margin-top:16px">Compare with</label>'
+               f'<div class="compare-list">{compare}</div>' if compare else "")
+            + "</div>")
 
 
 def page_model(s: Session, receipt_id: str) -> str:
     from .registry import scan
 
-    match = next((m for m in scan(s.work_dir) if m.receipt_id == receipt_id), None)
+    all_models = scan(s.work_dir)
+    match = next((m for m in all_models if m.receipt_id == receipt_id), None)
     if match is None:
         return layout("models", f"<h1>Not found</h1><div class='panel note'>No receipt "
                                 f"<span class='mono'>{html.escape(receipt_id)}</span> under "
@@ -1184,6 +1245,8 @@ def page_model(s: Session, receipt_id: str) -> str:
            f"</tr></thead><tbody>{met_rows}</tbody></table>"
            f'<p class="note">No "best" column, because whether high or low is better depends on '
            f"what the number means and mdt does not know.</p></div>") if met_rows else ""
+
+    lineage = "<h2>Where it came from</h2>" + lineage_block(s, m, all_models)
 
     ck = ""
     if m.weights_exist:
@@ -1221,22 +1284,47 @@ def page_model(s: Session, receipt_id: str) -> str:
   <p class="note"><b class="{m.verdict}">{html.escape(m.verdict)}</b> ·
   {m.failures} failed, {m.warnings} warned · {html.escape(str(facts["cost"]))}</p></div></div>
 <h2>What it was</h2><div class="panel"><table class="kv"><tbody>{fact_rows}</tbody></table></div>
+{lineage}
 {met}
 {ck}
 <h2>What it is bound to</h2><div class="panel"><table class="kv"><tbody>{fps}</tbody></table>
-<p class="note">Verify from stage 5 while a run is loaded, or
+<p class="note">Verify from Result while a run is loaded, or
 <span class="mono">mdt verify {html.escape(str(m.path))}</span>.</p></div>
 <h2>Every check</h2><div class="panel"><table><tbody>{checks}</tbody></table></div>"""
     return layout("models", body, s)
 
 
 # ---------------------------------------------------------------- config writing
-def build_config(body: dict[str, Any], work_dir: Path) -> dict[str, Any]:
+#: What Setup writes when a key has no value yet. These apply to a new config
+#: only: a key already in the file is never replaced by its default here.
+CONFIG_DEFAULTS: dict[str, dict[str, Any]] = {
+    "run": {"max_restarts": 3, "resume": True},
+    "requirements": {"min_free_disk_gb": 5},
+    "environment": {"target": TARGET_LOCAL},
+}
+
+
+def build_config(body: dict[str, Any], work_dir: Path,
+                 existing: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Fold the form's fields into the config that is already there.
+
+    Setup shows a subset of what a job config can hold. It used to rebuild the
+    whole file from that subset, so opening the page and pressing Save with
+    nothing edited dropped max_seq_len, stall settings, eval data and the rest,
+    and reset num_devices to 1, which is a multiplier on both the projected cost
+    and the effective batch. Anything the form does not own is carried through
+    untouched.
+    """
+
     def num(x, default=None):
         try:
             return float(x) if x not in (None, "") else default
         except (TypeError, ValueError):
             return default
+
+    def whole(x, default):
+        v = num(x)
+        return int(v) if v is not None else default
 
     try:
         params = json.loads(body.get("params") or "{}")
@@ -1245,33 +1333,61 @@ def build_config(body: dict[str, Any], work_dir: Path) -> dict[str, Any]:
     except json.JSONDecodeError:
         params = {}
 
-    cfg: dict[str, Any] = {
-        "version": 1,
-        "train": {
-            "trainer": body.get("trainer") or "my_trainer:MyTrainer",
-            "max_steps": int(body.get("max_steps") or 400),
-            "per_device_batch_size": int(body.get("batch") or 8),
-            "grad_accum": int(body.get("grad_accum") or 1),
-            "num_devices": 1,
-            "checkpoint_every": int(body.get("checkpoint_every") or 50),
-            "learning_rate": num(body.get("learning_rate"), 2e-4),
-            "output_dir": body.get("output_dir") or "runs/exp1",
-        },
-        "run": {"max_restarts": 3, "resume": True, "seed": int(body.get("seed") or 0)},
-        "requirements": {"min_free_disk_gb": 5},
-        "economics": {},
-        "params": params,
-    }
+    cfg: dict[str, Any] = copy.deepcopy(existing or {})
+    cfg["version"] = 1
+    for section, defaults in CONFIG_DEFAULTS.items():
+        block = cfg.setdefault(section, {})
+        for key, value in defaults.items():
+            block.setdefault(key, value)
+    for section in ("train", "economics", "environment"):
+        cfg.setdefault(section, {})
+
+    cfg["train"].update({
+        "trainer": body.get("trainer") or "my_trainer:MyTrainer",
+        "max_steps": whole(body.get("max_steps"), 400),
+        "per_device_batch_size": whole(body.get("batch"), 8),
+        "grad_accum": whole(body.get("grad_accum"), 1),
+        "num_devices": max(1, whole(body.get("devices"), 1)),
+        "checkpoint_every": whole(body.get("checkpoint_every"), 50),
+        "learning_rate": num(body.get("learning_rate"), 2e-4),
+        "output_dir": body.get("output_dir") or "runs/exp1",
+    })
+    cfg["run"]["seed"] = whole(body.get("seed"), 0)
+
+    target = str(body.get("target") or TARGET_LOCAL)
+    cfg["environment"]["target"] = target if target in TARGETS else TARGET_LOCAL
+    cfg["environment"]["device"] = body.get("device_name") or ""
+
+    cfg["params"] = params
     if body.get("dataset"):
-        cfg["data"] = {"train": body["dataset"]}
+        cfg.setdefault("data", {})["train"] = body["dataset"]
     if body.get("model"):
-        cfg["model"] = {"name": body["model"], "revision": body.get("revision") or ""}
-    for key, target in (("max_hours", "requirements"), ("max_cost_usd", "requirements"),
-                        ("gpu_hourly_usd", "economics")):
+        cfg.setdefault("model", {}).update(
+            {"name": body["model"], "revision": body.get("revision") or ""})
+    for key, section in (("max_hours", "requirements"), ("max_cost_usd", "requirements"),
+                         ("gpu_hourly_usd", "economics")):
         v = num(body.get(key))
         if v is not None:
-            cfg[target][key] = v
+            cfg[section][key] = v
+        else:
+            cfg[section].pop(key, None)   # cleared in the form means cleared in the file
     return cfg
+
+
+def read_config_file(path: Path) -> dict[str, Any]:
+    """The config as written, or {} if there is not one that parses."""
+    if not path.exists():
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8")
+        if path.suffix.lower() == ".json":
+            data = json.loads(text)
+        else:
+            import yaml
+            data = yaml.safe_load(text)
+    except (OSError, ValueError, ImportError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def write_config(cfg: dict[str, Any], path: Path) -> str:
@@ -1298,13 +1414,26 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # ---- helpers
+    #: Bytes per write. A single write larger than the socket send buffer
+    #: intermittently loses its tail on Windows loopback: the client receives
+    #: exactly one buffer (65,459 bytes of a 108 KB page) and then waits for a
+    #: remainder that never arrives. The same bytes written in 16 KB pieces
+    #: arrived whole 600 times out of 600. Pages crossed 64 KB in v0.10.0, which
+    #: is when a latent bug became a page that loads half way.
+    WRITE_CHUNK = 16384
+
+    def _write_body(self, body: bytes) -> None:
+        view = memoryview(body)
+        for start in range(0, len(view), self.WRITE_CHUNK):
+            self.wfile.write(view[start:start + self.WRITE_CHUNK])
+
     def _send(self, code: int, body: bytes, ctype: str) -> None:
         self.send_response(code)
         self.send_header("content-type", ctype)
         self.send_header("content-length", str(len(body)))
         self.send_header("cache-control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        self._write_body(body)
 
     def html(self, text: str, code: int = 200) -> None:
         self._send(code, text.encode("utf-8"), "text/html; charset=utf-8")
@@ -1347,7 +1476,7 @@ class Handler(BaseHTTPRequestHandler):
         browser reports a connection reset, which looks like the server died."""
         try:
             self._get()
-        except Exception as exc:
+        except Exception:
             traceback.print_exc()
             self.html(
                 "<!doctype html><meta charset=utf-8><title>error</title>"
@@ -1362,16 +1491,28 @@ class Handler(BaseHTTPRequestHandler):
             # content-length matters even with no body: under keep-alive the
             # client waits for one it was never told the size of.
             self.send_response(302)
-            self.send_header("location", "/dataset")
+            self.send_header("location", "/data")
             self.send_header("content-length", "0")
             self.end_headers()
             return
-        pages = {"/dataset": page_dataset, "/setup": page_setup, "/preflight": page_preflight,
-                 "/training": page_training, "/after": page_after, "/models": page_models}
+        old = path.lstrip("/")
+        if old in RENAMED:
+            # These were the wizard's names. Somebody's bookmark still works.
+            self.send_response(302)
+            self.send_header("location", "/" + RENAMED[old])
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
+        pages = {"/data": page_data, "/plan": page_plan, "/preflight": page_preflight,
+                 "/run": page_run, "/result": page_result, "/models": page_models}
         if path in pages:
             return self.html(pages[path](s))
         if path.startswith("/models/"):
-            return self.html(page_model(s, path[len("/models/"):]))
+            rest = path[len("/models/"):]
+            if "/vs/" in rest:
+                left, _, right = rest.partition("/vs/")
+                return self.html(page_diff(s, left, right))
+            return self.html(page_model(s, rest))
         if path == "/assets/base.css":
             # Served once and cached, rather than inlined into every page. The
             # standalone dashboard has no choice but to embed it; an app does,
@@ -1382,7 +1523,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("content-length", str(len(body)))
             self.send_header("cache-control", "max-age=86400")
             self.end_headers()
-            self.wfile.write(body)
+            self._write_body(body)
             return
         if path == "/api/train/status":
             return self.json_out(self.train_status(s))
@@ -1392,8 +1533,8 @@ class Handler(BaseHTTPRequestHandler):
             r = s.run_result
             if r is not None and r.dashboard_path and Path(r.dashboard_path).exists():
                 return self.html(Path(r.dashboard_path).read_text(encoding="utf-8"))
-            return self.html(layout("after", "<h1>No dashboard yet</h1>", s), 404)
-        self.html(layout("dataset", "<h1>Not found</h1>", s), 404)
+            return self.html(layout("result", "<h1>No dashboard yet</h1>", s), 404)
+        self.html(layout("data", "<h1>Not found</h1>", s), 404)
 
     def do_POST(self) -> None:  # noqa: N802
         s = self.session
@@ -1410,9 +1551,6 @@ class Handler(BaseHTTPRequestHandler):
                     info["checks"] = quick_checks(info, p)
                     s.dataset = info
                 return self.json_out(info)
-
-            if path == "/api/files":
-                return self.json_out(self.list_files(s, str(self.read_json().get("dir", ""))))
 
             if path == "/api/files/copy":
                 body = self.read_json()
@@ -1476,7 +1614,10 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/config":
                 body = self.read_json()
-                cfg = build_config(body, s.work_dir)
+                # The file, not the session's copy: an agent or an editor may
+                # have written it since this server started, and Save must fold
+                # into what is actually on disk.
+                cfg = build_config(body, s.work_dir, read_config_file(s.config_path))
                 text = write_config(cfg, s.config_path)
                 s.config = cfg
                 return self.json_out({"ok": True, "path": str(s.config_path), "yaml": text})
@@ -1524,43 +1665,6 @@ class Handler(BaseHTTPRequestHandler):
         self.json_out({"ok": False, "error": "no such route"}, 404)
 
     # ---- actions
-    def list_files(self, s: Session, rel: str) -> dict[str, Any]:
-        """Browse the working directory, so a file already here can be picked
-        without copying it anywhere.
-
-        Stays inside the working directory. A browser cannot hand a program a
-        path, so this is the half of "choose a file" that costs nothing."""
-        root = s.work_dir.resolve()
-        target = (root / rel).resolve() if rel else root
-        try:
-            target.relative_to(root)
-        except ValueError:
-            return {"ok": False, "error": "outside the working directory"}
-        if not target.is_dir():
-            return {"ok": False, "error": f"{rel or '.'} is not a directory"}
-
-        dirs, files = [], []
-        try:
-            for p in sorted(target.iterdir(), key=lambda q: q.name.lower()):
-                if p.name.startswith(".") or p.name in ("__pycache__", "node_modules"):
-                    continue
-                r = str(p.relative_to(root)).replace("\\", "/")
-                if p.is_dir():
-                    dirs.append({"name": p.name, "rel": r})
-                elif p.suffix.lower() in (".jsonl", ".ndjson", ".json", ".csv", ".tsv"):
-                    size = p.stat().st_size
-                    unit = f"{size / 1e6:.1f} MB" if size >= 1e6 else f"{size / 1e3:.0f} KB"
-                    files.append({"name": p.name, "rel": r, "size": unit})
-        except OSError as exc:
-            return {"ok": False, "error": str(exc)}
-
-        parent = None
-        if target != root:
-            up = target.parent
-            parent = "" if up == root else str(up.relative_to(root)).replace("\\", "/")
-        return {"ok": True, "root_name": root.name, "rel": rel.replace("\\", "/"),
-                "parent": parent, "dirs": dirs, "files": files}
-
     def copy_in(self, s: Session, name: str, text: str) -> dict[str, Any]:
         """Take a dropped or chosen file into the working directory.
 
@@ -1669,13 +1773,15 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": False, "error": f"no config at {s.config_path}"}
 
         s.run_lines, s.run_result, s.run_error = [], None, None
+        s.run_events = []
         s.stop_flag = False
 
         def work() -> None:
             try:
                 cfg = load_config(s.config_path)
                 s.run_result = run_training(cfg, with_gate=True, on_line=s.run_lines.append,
-                                            should_stop=lambda: s.stop_flag)
+                                            should_stop=lambda: s.stop_flag,
+                                            on_event=s.run_events.append)
             except Exception as exc:
                 traceback.print_exc()
                 s.run_error = f"{type(exc).__name__}: {exc}"
@@ -1717,6 +1823,10 @@ class Handler(BaseHTTPRequestHandler):
             "hero": hero,
             "charts": self.live_charts(r),
             "checkpoints": self.live_checkpoints(s),
+            "events": event_timeline(
+                [e.to_dict() for e in s.run_events],
+                "Nothing yet. Every decision the supervisor makes lands here as it happens.",
+            ),
         }
 
     def live_charts(self, r: Any) -> str:

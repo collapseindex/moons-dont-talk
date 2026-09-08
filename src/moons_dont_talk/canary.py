@@ -8,6 +8,7 @@ telemetry; the checks read it.
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -36,6 +37,16 @@ PYTHON_PLACEHOLDER = "{python}"
 
 
 def build_command(cfg: JobConfig) -> list[str]:
+    """How to start this job.
+
+    A trainer runs through the entry module; a bare command runs as given. Both
+    `mdt run` and the canary come through here, because the canary exists to
+    prove the thing `mdt run` will actually launch, and a canary that launches
+    something else has proven nothing. Reading `train.command` directly is what
+    made the full gate unable to check a Trainer job at all (D-017).
+    """
+    if cfg.train.trainer:
+        return [sys.executable, "-m", "moons_dont_talk.adapters.trainer_entry"]
     cmd = cfg.train.command
     if isinstance(cmd, list):
         parts = [str(c) for c in cmd]
@@ -46,6 +57,42 @@ def build_command(cfg: JobConfig) -> list[str]:
         else:
             parts = shlex.split(text)
     return [sys.executable if p == PYTHON_PLACEHOLDER else p for p in parts]
+
+
+def trainer_env(cfg: JobConfig) -> dict[str, str]:
+    """The identity of the trainer, for the entry module to pick up.
+
+    Only what stays the same across every launch of this job. Anything that
+    differs per launch (the telemetry file, the step target, which checkpoint
+    to resume from) is the caller's to add.
+    """
+    from .adapters.trainer_entry import (
+        ENV_EVAL_EVERY,
+        ENV_GRAD_ACCUM,
+        ENV_GROUP,
+        ENV_OUT_DIR,
+        ENV_PARAMS,
+        ENV_SEED,
+        ENV_TRAINER,
+        ENV_TRAINER_PATH,
+    )
+
+    env = {
+        ENV_OUT_DIR: str(cfg.output_dir),
+        ENV_EVAL_EVERY: str(cfg.train.eval_every or 0),
+        "MDT_KEEP_LAST": str(cfg.run.keep_last),
+    }
+    if cfg.train.trainer:
+        env[ENV_TRAINER] = cfg.train.trainer
+        env[ENV_TRAINER_PATH] = str(cfg.base_dir)
+        env[ENV_PARAMS] = json.dumps(cfg.params, default=str)
+        # Different numbers with different units. Before D-011 they were fused
+        # with an `or`, so a job that set only grad_accum was told its batch
+        # size was the accumulation factor.
+        env[ENV_GROUP] = str(cfg.train.per_device_batch_size or 1)
+        env[ENV_GRAD_ACCUM] = str(max(1, cfg.train.grad_accum or 1))
+        env[ENV_SEED] = str(cfg.run.seed)
+    return env
 
 
 def training_script(cfg: JobConfig) -> Optional[Path]:
@@ -79,6 +126,7 @@ class CanaryResult:
 def launch(cfg: JobConfig, label: str, telemetry: Path, overrides: dict[str, str]) -> CanaryRun:
     env = dict(os.environ)
     env[ENV_TELEMETRY] = str(telemetry)
+    env.update(trainer_env(cfg))
     env.update(overrides)
     if telemetry.exists():
         telemetry.unlink()

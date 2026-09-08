@@ -23,17 +23,17 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .approval import status as approval_status
-from .canary import build_command, training_script
+from .canary import build_command, trainer_env, training_script
+from .fingerprint import dataset_snapshot
 from .config import JobConfig
 from .dashboard import write_dashboard
-from .findings import FAIL, PASS, UNAVAILABLE, WARN, Finding, coverage, verdict
+from .findings import FAIL, PASS, UNAVAILABLE, WARN, Finding
 from .gate import resolve_work_dir, run_plan
 from .protocol import (
     ENV_CHECKPOINT_DIR,
@@ -45,7 +45,6 @@ from .protocol import (
     EVENT_END,
     EVENT_STEP,
     parse_loss,
-    read_events,
 )
 from .receipt import build_receipt, stamp_now, write_receipt
 
@@ -108,6 +107,39 @@ class Attempt:
         }
 
 
+#: What an event is allowed to say about itself. Deliberately not a Finding
+#: status: a finding judges the job, an event reports what happened to it. A
+#: restart is not a WARN about your config, it is a thing that occurred.
+EVENT_NOTE, EVENT_WARN, EVENT_FAIL = "note", "warn", "fail"
+
+
+@dataclass
+class Event:
+    """One decision or milestone, with what the supervisor knew at the time.
+
+    A log line says something happened and then scrolls away. An event says
+    what happened, when, at which step, and on what evidence, which is the
+    difference between a scrollback and a record you can ask questions of.
+    """
+
+    at_s: float
+    kind: str
+    summary: str
+    step: Optional[int] = None
+    level: str = EVENT_NOTE
+    evidence: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "at_s": round(self.at_s, 2),
+            "kind": self.kind,
+            "summary": self.summary,
+            "step": self.step,
+            "level": self.level,
+            "evidence": self.evidence,
+        }
+
+
 @dataclass
 class RunResult:
     findings: list[Finding] = field(default_factory=list)
@@ -127,6 +159,7 @@ class RunResult:
     receipt: Optional[dict[str, Any]] = None
     receipt_path: Optional[Path] = None
     gate_findings: list[Finding] = field(default_factory=list)
+    events: list[Event] = field(default_factory=list)
 
     def curve(self) -> list[tuple[int, float]]:
         """One point per step, in step order. A resume replays the steps between
@@ -177,6 +210,7 @@ class RunResult:
             "checkpoints": sorted(set(self.checkpoints)),
             "metrics": sorted(self.metrics),
             "metric_summary": self.metric_summary(),
+            "events": [e.to_dict() for e in self.events],
             "telemetry": self.telemetry_path,
         }
 
@@ -191,44 +225,15 @@ class RunResult:
 
 
 def _trainer_env(cfg: JobConfig, work: Path, ckpt_dir: Path, tele: Path, resume: Optional[Path]) -> dict[str, str]:
-    from .adapters.trainer_entry import (
-        ENV_EVAL_EVERY,
-        ENV_GRAD_ACCUM,
-        ENV_GROUP,
-        ENV_OUT_DIR,
-        ENV_PARAMS,
-        ENV_TRAINER,
-        ENV_TRAINER_PATH,
-        ENV_SEED,
-    )
-
+    """The trainer's identity from `trainer_env`, plus what this launch adds."""
     env = dict(os.environ)
+    env.update(trainer_env(cfg))
     env[ENV_TELEMETRY] = str(tele)
     env[ENV_CHECKPOINT_DIR] = str(ckpt_dir)
     env[ENV_CHECKPOINT_EVERY] = str(cfg.train.checkpoint_every or 0)
     env[ENV_MAX_STEPS] = str(cfg.train.max_steps) if cfg.train.max_steps else ""
     env[ENV_RESUME_FROM] = str(resume) if resume else ""
-    env[ENV_OUT_DIR] = str(cfg.output_dir)
-    env[ENV_EVAL_EVERY] = str(cfg.train.eval_every or 0)
-    env["MDT_KEEP_LAST"] = str(cfg.run.keep_last)
-    if cfg.train.trainer:
-        env[ENV_TRAINER] = cfg.train.trainer
-        env[ENV_TRAINER_PATH] = str(cfg.base_dir)
-        env[ENV_PARAMS] = json.dumps(cfg.params, default=str)
-        # These are different numbers with different units. Before D-011 they
-        # were fused with an `or`, so a job that set only grad_accum was told
-        # its batch size was the accumulation factor.
-        env[ENV_GROUP] = str(cfg.train.per_device_batch_size or 1)
-        env[ENV_GRAD_ACCUM] = str(max(1, cfg.train.grad_accum or 1))
-        env[ENV_SEED] = str(cfg.run.seed)
     return env
-
-
-def _command(cfg: JobConfig) -> list[str]:
-    """A trainer runs through the entry module; a bare command runs as given."""
-    if cfg.train.trainer:
-        return [sys.executable, "-m", "moons_dont_talk.adapters.trainer_entry"]
-    return build_command(cfg)
 
 
 def _tail_events(path: Path, offset: int) -> tuple[list[dict[str, Any]], int]:
@@ -276,13 +281,17 @@ def run_training(
     on_line: Optional[Callable[[str], None]] = None,
     dashboard: bool = True,
     should_stop: Optional[Callable[[], bool]] = None,
+    on_event: Optional[Callable[["Event"], None]] = None,
 ) -> RunResult:
     """Gate, launch, watch, resume, receipt.
 
     `should_stop` is polled between checks; when it returns True the run is
     stopped the same way a blown budget stops it, which means the current
     process is terminated and the last checkpoint stands. Asking to stop is a
-    decision, not a failure, so it ends WARN rather than FAIL."""
+    decision, not a failure, so it ends WARN rather than FAIL.
+
+    `on_event` is called with each `Event` as it is recorded, so a caller can
+    show the timeline while the run is still going rather than after it."""
     say = on_line or (lambda line: print(line, flush=True))
     stamp = stamp_now()
     work_root, _fallback = resolve_work_dir(cfg)
@@ -294,6 +303,33 @@ def run_training(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     result = RunResult(target_steps=cfg.train.max_steps)
+    t_events = time.perf_counter()
+    wall_start = time.time()
+
+    def record(kind: str, summary: str, level: str = EVENT_NOTE,
+               step: Optional[int] = None, at_s: Optional[float] = None,
+               **evidence: Any) -> None:
+        """Write down a decision and what it was based on.
+
+        `at_s` overrides the clock for things the trainer timestamped itself.
+        The supervisor reads telemetry in polls, so four checkpoints written
+        over a minute are all seen at once; using the read time would put them
+        at the same instant and the timeline would be reporting the poller
+        rather than the run.
+        """
+        when = at_s if at_s is not None else (time.perf_counter() - t_events)
+        ev = Event(max(0.0, when), kind, summary,
+                   step if step is not None else (result.steps_done or None),
+                   level, evidence)
+        result.events.append(ev)
+        if on_event is not None:
+            on_event(ev)
+
+    def told_at(ev: dict[str, Any]) -> Optional[float]:
+        """When the trainer says it happened, in seconds since this run began."""
+        ts = ev.get("ts")
+        return (ts - wall_start) if isinstance(ts, (int, float)) else None
+
     tele = work / f"{stamp}_run.jsonl"
     result.telemetry_path = str(tele)
     log_path = work / f"{stamp}_run.log"
@@ -306,6 +342,8 @@ def run_training(
     if appr is not None and appr.blocks_run:
         result.findings.append(Finding("run-approval", FAIL, appr.detail, PHASE_RUN,
                                        {"state": appr.state, "imported": appr.imported}))
+        record("approval-refused", "Refused to start: the config has not been approved",
+               EVENT_FAIL, state=appr.state, imported=appr.imported, detail=appr.detail)
         say(f"[run] not approved: {appr.detail}")
         say("[run] review it with `mdt ui`, or approve it with `mdt approve`. Nothing was run.")
         _finish(cfg, result, stamp, work_root, tele, dash_path, dashboard)
@@ -313,6 +351,10 @@ def run_training(
     if appr is not None and appr.approval:
         result.findings.append(Finding("run-approval", PASS, appr.detail, PHASE_RUN,
                                        {"approval": appr.approval}))
+        record("approval", "A person approved this exact config", **{
+            "by": (appr.approval or {}).get("by"),
+            "config_sha256": (appr.approval or {}).get("config_sha256"),
+        })
 
     if with_gate:
         gate_findings = run_plan(cfg)
@@ -325,10 +367,17 @@ def run_training(
             result.findings.append(
                 Finding("run-gate", FAIL, f"{len(blocking)} blocking finding(s) before launch; nothing was run", PHASE_RUN)
             )
+            record("gate-refused",
+                   f"Refused to launch: {len(blocking)} blocking finding(s) in the gate",
+                   EVENT_FAIL, blocking=[f.check_id for f in blocking],
+                   details=[f.detail for f in blocking])
             say("gate failed. Nothing launched. Fix the findings or run with --no-gate.")
             _finish(cfg, result, stamp, work_root, tele, dash_path, dashboard)
             return result
         result.findings.append(Finding("run-gate", PASS, f"{len(gate_findings)} static checks passed before launch", PHASE_RUN))
+        warned = [f.check_id for f in gate_findings if f.status == WARN]
+        record("gate-passed", f"Gate cleared {len(gate_findings)} checks before launch",
+               checks=len(gate_findings), warnings=warned)
 
     # Resume automatically from whatever is on disk, so a re-invocation after a
     # laptop sleeping continues instead of restarting.
@@ -338,6 +387,8 @@ def run_training(
         if found:
             resume = found[1]
             result.steps_done = found[0]
+            record("resumed", f"Picked up an existing checkpoint at step {found[0]}",
+                   step=found[0], checkpoint=found[1].name, path=str(found[1]))
             say(f"resuming from {found[1].name}")
             if cfg.train.max_steps and found[0] >= cfg.train.max_steps:
                 # Re-running a finished run is a no-op, which is correct, but a
@@ -348,6 +399,10 @@ def run_training(
                     f"Delete {ckpt_dir} or raise train.max_steps to train further.",
                     PHASE_RUN,
                 ))
+                record("nothing-to-do",
+                       f"Already at step {found[0]} of {cfg.train.max_steps}; did not launch",
+                       step=found[0], max_steps=cfg.train.max_steps,
+                       checkpoint_dir=str(ckpt_dir))
                 say(f"already at step {found[0]} of {cfg.train.max_steps}. Nothing to do.")
                 _finish(cfg, result, stamp, work_root, tele, dash_path, dashboard)
                 return result
@@ -366,9 +421,15 @@ def run_training(
     while True:
         attempt_index += 1
         env = _trainer_env(cfg, work, ckpt_dir, tele, resume)
-        cmd = _command(cfg)
+        cmd = build_command(cfg)
         t0 = time.perf_counter()
         start_steps = result.steps_done
+        record("attempt-started",
+               f"Attempt {attempt_index} launched"
+               + (f", resuming from step {start_steps}" if resume else " from scratch"),
+               step=start_steps or None, attempt=attempt_index,
+               resuming_from=(str(resume) if resume else None),
+               command=" ".join(cmd))
         say(f"[run] attempt {attempt_index}: {' '.join(cmd[:3])}{' ...' if len(cmd) > 3 else ''}")
         try:
             log_fh = log_path.open("a", encoding="utf-8")
@@ -388,6 +449,9 @@ def run_training(
                 log_fh.close()
             result.attempts.append(Attempt(attempt_index, None, -1, result.steps_done, 0.0, str(exc)))
             result.findings.append(Finding("run-launch", FAIL, f"could not launch {cmd[0]!r}: {exc}", PHASE_RUN))
+            record("launch-failed", f"Could not launch {cmd[0]!r}", EVENT_FAIL,
+                   attempt=attempt_index, error=f"{type(exc).__name__}: {exc}",
+                   command=" ".join(cmd))
             break
 
         attempt_started_at = start_steps if resume else None
@@ -416,6 +480,8 @@ def run_training(
                         result.losses.append((step, loss))
                 elif kind == EVENT_CHECKPOINT and isinstance(ev.get("step"), int):
                     result.checkpoints.append(ev["step"])
+                    record("checkpoint", f"Checkpoint written at step {ev['step']}",
+                           step=ev["step"], at_s=told_at(ev), path=ev.get("path"))
                 elif kind in ("metrics", "eval") and isinstance(ev.get("step"), int):
                     for key, val in (ev.get("metrics") or {}).items():
                         try:
@@ -425,6 +491,8 @@ def run_training(
                         if f == f:                       # a NaN metric is not a data point
                             result.metrics.setdefault(str(key), []).append((ev["step"], f))
                 elif kind == EVENT_END and ev.get("status") == "error":
+                    record("trainer-error", "The trainer reported an error and stopped",
+                           EVENT_FAIL, at_s=told_at(ev), message=str(ev.get("message") or ""))
                     say(f"  trainer reported an error: {ev.get('message')}")
 
             if stopped is None and should_stop is not None and should_stop():
@@ -454,6 +522,14 @@ def run_training(
                                f"against a typical step of {typical:.2f}s")
 
             if stalled:
+                typical = (sorted(step_times)[len(step_times) // 2] if step_times else None)
+                record("stalled", "Treated as hung and killed", EVENT_WARN,
+                       quiet_for_s=round(quiet_for, 1),
+                       typical_step_s=(round(typical, 3) if typical is not None else None),
+                       threshold_s=(round(max(cfg.run.stall_factor * typical,
+                                              float(cfg.run.stall_floor_s)), 1)
+                                    if typical is not None else cfg.run.startup_grace_s),
+                       stall_factor=cfg.run.stall_factor, detail=stalled)
                 say(f"[run] {stalled}")
                 say("[run] treating it as hung and killing it")
                 proc.terminate()
@@ -464,6 +540,9 @@ def run_training(
                 break
 
             if stopped:
+                record("stopped", f"Stopped: {stopped}", EVENT_WARN,
+                       elapsed_h=round(elapsed_h, 4), cost_usd=result.cost_usd,
+                       max_hours=max_hours, max_cost_usd=max_cost, detail=stopped)
                 say(f"[run] stopping: {stopped}")
                 proc.terminate()
                 try:
@@ -506,6 +585,12 @@ def run_training(
         result.attempts.append(
             Attempt(attempt_index, attempt_started_at, exit_code, result.steps_done, time.perf_counter() - t0, tail)
         )
+        record("attempt-ended",
+               f"Attempt {attempt_index} ended with exit code {exit_code} at step {result.steps_done}",
+               EVENT_NOTE if exit_code == 0 and not stalled else EVENT_WARN,
+               attempt=attempt_index, exit_code=exit_code,
+               started_at_step=start_steps, reached_step=result.steps_done,
+               wall_s=round(time.perf_counter() - t0, 2))
 
         if stalled and result.hung_reason is None:
             result.hung_reason = stalled
@@ -528,6 +613,10 @@ def run_training(
         # that does not run: a typo, a missing file, a bad import. Retrying it
         # produces the same failure at machine speed.
         if not made_progress and zero_progress_streak >= 1:
+            record("not-the-machine",
+                   "Stopped retrying: two attempts in a row produced no steps at all",
+                   EVENT_FAIL, attempts_without_a_step=zero_progress_streak + 1,
+                   exit_code=exit_code)
             say("[run] two attempts in a row produced no steps at all. This is the job, "
                 "not the machine. Stopping.")
             break
@@ -535,15 +624,40 @@ def run_training(
 
         found = latest_checkpoint_dir(ckpt_dir)
         if restarts_used >= cfg.run.max_restarts or not found:
+            if not found:
+                record("no-checkpoint-to-resume",
+                       "Stopped: nothing on disk to resume from", EVENT_FAIL,
+                       checkpoint_dir=str(ckpt_dir))
+            else:
+                record("restarts-exhausted",
+                       f"Stopped: {restarts_used} restart(s) without progress, "
+                       f"the limit is {cfg.run.max_restarts}",
+                       EVENT_FAIL, restarts_since_progress=restarts_used,
+                       max_restarts=cfg.run.max_restarts,
+                       attempts=len(result.attempts))
             break
         wait = min(cfg.run.backoff_s * (2 ** max(0, restarts_used - 1)), cfg.run.backoff_cap_s)
         resume = found[1]
         result.steps_done = found[0]
         why = "hung" if stalled else f"exited {exit_code}"
+        record("restarting",
+               f"Restarting from step {found[0]} after attempt {attempt_index} {why}",
+               EVENT_WARN, step=found[0], attempt=attempt_index, why=why,
+               backoff_s=round(wait, 1),
+               restarts_since_progress=restarts_used,
+               max_restarts=cfg.run.max_restarts, checkpoint=found[1].name)
         say(f"[run] attempt {attempt_index} {why}; waiting {wait:.0f}s, then resuming from {found[1].name}")
         time.sleep(wait)
 
     result.wall_s = time.perf_counter() - t_run
+    record("finished",
+           f"Run ended at step {result.steps_done}"
+           + (f" of {result.target_steps}" if result.target_steps else ""),
+           EVENT_WARN if (result.stopped_reason or result.hung_reason) else EVENT_NOTE,
+           reached_step=result.steps_done, target_steps=result.target_steps,
+           wall_s=round(result.wall_s, 2), cost_usd=result.cost_usd,
+           attempts=len(result.attempts),
+           stopped_reason=result.stopped_reason, hung_reason=result.hung_reason)
     result.findings.extend(_judge(cfg, result, ckpt_dir))
     _finish(cfg, result, stamp, work_root, tele, dash_path, dashboard)
     return result
@@ -642,7 +756,9 @@ def _finish(cfg: JobConfig, result: RunResult, stamp: str, work_root: Path, tele
         "max_hours": cfg.requirements.max_hours,
         "max_cost_usd": cfg.requirements.max_cost_usd,
     }
-    receipt = build_receipt(cfg, all_findings, result.summary(), economics, training_script(cfg), kind="run")
+    receipt = build_receipt(cfg, all_findings, result.summary(), economics,
+                            training_script(cfg), kind="run",
+                            dataset_snapshot=dataset_snapshot(cfg, all_findings))
     result.receipt = receipt
     try:
         result.receipt_path = write_receipt(receipt, stamp, work_root)

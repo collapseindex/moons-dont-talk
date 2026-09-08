@@ -93,7 +93,12 @@ class Ctx:
 
 
 class Trainer:
-    """Subclass this. `train_step` is the only method with no sane default."""
+    """Subclass this. `train_step` is the only method with no sane default.
+
+    Five methods are the contract. Everything after `load` is a capability:
+    implement it and mdt can do more, leave it out and mdt says what it could
+    not do rather than assuming an answer.
+    """
 
     def setup(self, ctx: Ctx) -> None:
         """Build the model, the optimizer, whatever the run needs. Called once
@@ -135,6 +140,39 @@ class Trainer:
     def load(self, ctx: Ctx, path: Path) -> None:
         """Restore what `save` wrote. Called after `setup`, before training."""
         raise NotImplementedError("a trainer must implement load() to be resumable")
+
+    def probe_step(self, ctx: Ctx, micro_batch: int) -> Optional[dict[str, Any]]:
+        """Optional. One forward and backward at `micro_batch`, and what it cost.
+
+        This is the first method mdt calls that is not part of training. It
+        exists so the gate can answer "will this fit" by measuring instead of
+        by arithmetic, and it is optional because answering that question means
+        running your model at a shape mdt picked, which is exactly the thing
+        the rest of this API refuses to do.
+
+        Build the **worst case you expect**, not an average one: the longest
+        sequences, the widest images. A batch size that fits on a median batch
+        and dies on the longest one has not been proven to fit, and the run
+        that finds out is the expensive one.
+
+        Return what it cost, or None:
+
+            {"mem_peak_mb": 20800, "mem_total_mb": 24564}
+
+        `mem_total_mb` is what makes headroom a number rather than a feeling.
+        With only `mem_peak_mb`, mdt reports that the size ran and says it
+        could not judge the margin.
+
+        **Let an out-of-memory error propagate.** Do not catch it and return
+        None: mdt separates "this size does not fit" from "this trainer is
+        broken" by looking at what came out, and a swallowed OOM reads as the
+        second one. Free what you allocated in `teardown` or in a `finally`.
+
+        Not implementing this is a supported choice. The check then reports
+        UNAVAILABLE and names the method, which is the honest answer and not
+        the same as a pass.
+        """
+        return None
 
     def evaluate(self, ctx: Ctx) -> Optional[dict[str, Any]]:
         """Optional. Called on the eval cadence and at the end. Return a flat

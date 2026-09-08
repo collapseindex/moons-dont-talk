@@ -28,11 +28,11 @@ NODE = shutil.which("node")
 def pages(work_dir: Path) -> dict[str, str]:
     s = ui.Session(work_dir=work_dir)
     out = {
-        "dataset": ui.page_dataset(s),
-        "setup": ui.page_setup(s),
+        "data": ui.page_data(s),
+        "plan": ui.page_plan(s),
         "preflight": ui.page_preflight(s),
-        "training": ui.page_training(s),
-        "after": ui.page_after(s),
+        "run": ui.page_run(s),
+        "result": ui.page_result(s),
         "models": ui.page_models(s),
     }
     return out
@@ -101,14 +101,102 @@ def test_no_page_emits_a_doubled_brace_in_its_css(work):
                 )
 
 
-def test_the_drop_box_is_the_way_in(work):
-    page = ui.page_dataset(ui.Session(work_dir=work))
+def test_the_drop_box_is_the_only_way_in(work):
+    """One question, one answer.
+
+    Stage 1 has carried three intakes at various points: a tab strip, a path
+    field with a directory browser, and the box. Each one that stays is another
+    thing a person has to rule out before they can start. Only the box remains,
+    and nothing below it competes for the eye.
+    """
+    page = ui.page_data(ui.Session(work_dir=work))
+
     assert 'id="dropbox"' in page
-    assert 'data-act="choose"' in page, "Browse"
+    assert 'data-act="choose"' in page, "Choose a file"
     assert 'data-act="hf"' in page, "Hugging Face"
     assert "Drop a dataset here" in page
-    # the old tab strip and the bare path field are gone from the front
-    assert 'id="t-local"' not in page and 'id="t-hf"' not in page
-    assert page.index('id="dropbox"') < page.index('id="hereblock"'), (
-        "the box comes first; browsing the working directory is the fallback"
+
+    for gone, what in [('id="t-local"', "the old tab strip"),
+                       ('id="t-hf"', "the old tab strip"),
+                       ('id="hereblock"', "the working-directory fallback"),
+                       ('id="p"', "the path field"),
+                       ('id="browser"', "the directory browser"),
+                       ("dataset-guide", "the 01/02/03 strip")]:
+        assert gone not in page, f"{what} is back on stage 1"
+
+
+#: Words that may sit in an `animation:` shorthand without naming a keyframe set.
+ANIMATION_KEYWORDS = {
+    "none", "infinite", "normal", "reverse", "alternate", "alternate-reverse",
+    "forwards", "backwards", "both", "running", "paused", "linear", "ease",
+    "ease-in", "ease-out", "ease-in-out", "step-start", "step-end",
+    "initial", "inherit", "unset", "revert",
+}
+
+
+def styles(html_text: str) -> list[str]:
+    return re.findall(r"<style>(.*?)</style>", html_text, flags=re.S)
+
+
+def test_every_animation_named_in_the_css_has_keyframes(work):
+    """A name with no @keyframes behind it is ignored in silence.
+
+    The element does not animate, the stylesheet stays valid, the page returns
+    200, and nothing anywhere reports it. That is the same shape as the CSS the
+    braces once voided: wrong, and invisible until someone watches the screen.
+    """
+    for name, page in pages(work).items():
+        for css in styles(page):
+            defined = set(re.findall(r"@keyframes\s+([\w-]+)", css))
+            used = set()
+            for value in re.findall(r"animation(?:-name)?\s*:([^;}]+)", css):
+                for token in re.split(r"[,\s]+", value.strip()):
+                    # a custom ident may lead with a hyphen, but "-1s" is a negative delay
+                    if re.fullmatch(r"-?[A-Za-z_][\w-]*", token or ""):
+                        used.add(token)
+            missing = used - ANIMATION_KEYWORDS - defined
+            assert not missing, (
+                f"{name} asks for animation(s) that do not exist: {sorted(missing)}"
+            )
+
+
+def test_the_training_moon_moves_before_the_run_starts(work):
+    """Waiting is a state, not a freeze.
+
+    Every other moon in the app drifts on load. This one was animated only
+    under [data-state="running"], so the page a person looks at longest, the
+    one before they press start, was the single still frame in the app.
+    """
+    page = ui.page_run(ui.Session(work_dir=work))
+    css = "\n".join(styles(page))
+
+    assert 'data-state="idle"' in page, "the scene still starts idle"
+
+    idle_moon = re.search(r"\.moon-scene \.moon-pal \{[^}]*animation:([\w-]+)", css)
+    idle_star = re.search(r"\.moon-scene \.pixel-star \{[^}]*animation:([\w-]+)", css)
+    assert idle_moon, "the idle moon does not animate"
+    assert idle_star, "the idle stars do not sparkle"
+
+    running = css.index('.moon-scene[data-state="running"] .moon-pal')
+    assert idle_moon.start() < running, (
+        "the running hop is declared first, so the idle drift overrides it and "
+        "a run looks the same as waiting"
     )
+    assert "moon-hop" in css[running:running + 120], "running lost its own motion"
+
+    reduced = css.index("prefers-reduced-motion")
+    assert ".moon-scene *" in css[reduced:], "reduced motion no longer stills the scene"
+
+
+def test_every_phase_a_finding_can_carry_has_a_title(work):
+    """A finding in a phase the page does not know about is never rendered.
+
+    Preflight groups findings by PHASE_TITLES and drops anything else, so
+    adding a check in a new phase produces a finding that runs, lands in the
+    receipt, and is invisible on the page that exists to show it.
+    """
+    from moons_dont_talk import findings as F
+
+    declared = {getattr(F, name) for name in dir(F) if name.startswith("PHASE_")}
+    missing = declared - set(ui.PHASE_TITLES)
+    assert not missing, f"phases with no title, so their checks never render: {sorted(missing)}"

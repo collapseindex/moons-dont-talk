@@ -1,5 +1,152 @@
 # Changelog
 
+### v0.14.0 (2026-09-08)
+
+Respec step 4 of [docs/RESPEC.md](docs/RESPEC.md): the first optional `Trainer`
+capability, and the first check that measures the model rather than reading the
+config.
+
+- Added `Trainer.probe_step(ctx, micro_batch)`, optional. A trainer that
+  implements it gets `memory-micro-batch`, which searches for a batch size that
+  fits with the headroom you asked for. A trainer that does not gets
+  UNAVAILABLE naming the method, because whether the size fits is then unknown
+  rather than fine.
+- Added `probe:` to the config (`micro_batch`, `min_headroom_pct`,
+  `max_probes`, `timeout_s`) and the `memory` phase. Probing launches the
+  trainer, so it runs in `mdt gate --full` only: the quick pass still touches
+  no accelerator.
+- Each probe is its own process (`adapters/probe_entry.py`), because an
+  out-of-memory error is not something you recover from inside the process that
+  hit it. An OOM is told apart from a bug by what came out, and a probe that
+  raised for any other reason is UNAVAILABLE rather than "this size does not
+  fit", which would silently shrink a batch size because of a typo.
+- **Fixed [D-017](FINDINGS.md#d-017): the full gate could not launch a
+  `Trainer` job at all.** The canary read `train.command`, which a trainer-only
+  config does not set, so it launched the string `"None"` and every canary and
+  checkpoint check failed for a reason that had nothing to do with the job. The
+  canary exists to catch a trainer that does not run and it could not run a
+  `Trainer`. Found while wiring the probe into the same phase. `build_command`
+  and a new `trainer_env` are now the single source for both `mdt run` and the
+  canary.
+- **Fixed:** a finding whose phase had no entry in the UI's `PHASE_TITLES` was
+  dropped from the Preflight page, so a new check could run, land in the
+  receipt, and never appear on the page that exists to show it. A test now
+  asserts every declared phase has a title.
+
+### v0.13.0 (2026-09-07)
+
+Respec step 3 of [docs/RESPEC.md](docs/RESPEC.md): a receipt learns where it came
+from, and two receipts become a diff.
+
+- Added `lineage:` to the job config (`family`, `version`, `parent`) and
+  `lineage` plus `dataset_snapshot` to every run receipt. The snapshot carries
+  the training file's id, size and row count, so a comparison can say "+240
+  rows" rather than "the hash moved". Rows come from the check that counted
+  them: a run whose data was never read reports nothing rather than a number
+  nobody measured.
+- Lineage is declared, never inferred. mdt can see two runs share a checkpoint
+  directory; it cannot see intent, and guessing would put a claim in a record
+  that holds measurements. An undeclared run is a root.
+- Added `registry.families`, `registry.ancestry`, `registry.children` and
+  `registry.diff`. The Models page groups by family, a run's page shows its
+  ancestry and offers every sibling for comparison, and `/models/<a>/vs/<b>`
+  renders the diff: data, settings, effective batch, metrics, outcome, code and
+  environment.
+- **The diff states no cause.** It reports what moved between two runs and stops
+  there, and a test asserts the words "likely", "probably", "because", "caused"
+  and "due to" never appear in one. A hypothesis set in the same type as a
+  measurement is how a record stops being worth anything.
+- The acceptance test is section 5.5 of the Moondream card reader report, whose
+  every finding is a comparison between two runs that a person produced by
+  reading six result files by hand.
+
+### v0.12.0 (2026-09-07)
+
+Respec step 2 of [docs/RESPEC.md](docs/RESPEC.md): the supervisor's decisions
+become first-class events instead of log lines.
+
+- Added `Event` and `RunResult.events`. Every decision `mdt run` already made
+  for a stated reason now records that reason and the numbers behind it:
+  approval, the gate, resuming, each attempt starting and ending, checkpoints,
+  trainer errors, stalls, budget stops, restarts, and each way of giving up.
+- `run_training` takes `on_event`, so a caller sees the timeline while the run
+  is going rather than after it. The Run page renders it live and the Result
+  page renders it from the receipt.
+- Events carry the trainer's own timestamp where telemetry reported one.
+  Reading telemetry in polls would otherwise stack a minute of checkpoints at a
+  single instant and report the poller instead of the run.
+- Every event opens onto its evidence. A stall carries the quiet time, the
+  job's typical step, and the threshold those produced; a restart carries the
+  checkpoint it returned to and the restart budget.
+- The restart evidence is `restarts_since_progress`, not `restarts_used`: an
+  attempt that makes progress earns the budget back, so the second name would
+  have put a misleading number in front of a person reading the timeline.
+
+### v0.11.0 (2026-09-07)
+
+Respec step 1 of [docs/RESPEC.md](docs/RESPEC.md): the app becomes the record of
+a model rather than the wizard that configures one.
+
+- **The five stages are now record categories:** `Data`, `Plan`, `Preflight`,
+  `Run`, `Result`. Stage gating is gone. Nothing waits on anything, no category
+  is locked, and the numbering ("Stage 03 / 05", the numerals in the sidebar) is
+  removed. A mark beside a category means it holds something, which is a fact
+  about the record rather than a permission.
+- `Session.stage_ready` and `Session.waiting_on` are deleted; `stage_done` is now
+  `recorded`. The old URLs `/dataset`, `/setup`, `/training` and `/after`
+  redirect to `/data`, `/plan`, `/run` and `/result`.
+- The review screen for an agent-written config is marked `NEEDS REVIEW` rather
+  than being a differently-titled page.
+- Added [docs/RESPEC.md](docs/RESPEC.md), the accepted direction: what mdt owns,
+  what it does not (it does not become a compute broker), probes as optional
+  `Trainer` capabilities, append-only history, and the rule that a measurement
+  and an inference may not wear the same typeface.
+
+### v0.10.0 (2026-09-07)
+
+- Added `environment:` to the job config (`target`, `device`) and a **Where it
+  runs** section in Setup carrying it alongside the device count and the hourly
+  rate. mdt still runs where you start it; declaring a provider is what lets the
+  gate say which machine its readings describe.
+- Added `env-target` and `env-device-count`. A run declared for another machine
+  reports UNAVAILABLE rather than PASS, and a local run that declares more
+  devices than exist now fails instead of projecting a cost off by that factor.
+- **Fixed:** saving Setup rebuilt `mdt.yaml` from the form's fields, so opening
+  the page and pressing Save with nothing edited dropped `max_seq_len`,
+  `run.max_restarts`, `run.stall_factor`, the disk floor and the eval split, and
+  reset `train.num_devices` to 1. Devices multiply both the projected cost and
+  the effective batch, so an 8 GPU job was priced and batched as one. Saving now
+  folds the form into the config already on disk.
+- **Fixed:** pages over 64 KB arrived truncated about one request in twenty. A
+  single write larger than the socket send buffer intermittently loses its tail
+  on Windows loopback; the response is now written in 16 KB pieces.
+- The training moon drifts and its stars sparkle in every state, not only while
+  a run is going. Running keeps a larger, faster, tilted hop so the two still
+  read differently. Reduced motion stills the scene.
+- Stage 1 is the drop box and nothing else: the working-directory path field,
+  the directory browser, the `/api/files` route and the 01/02/03 strip are gone.
+
+#### Appearance and pixel art
+
+- Added a custom animated pixel moon README banner and a static alternative.
+- Added distinct animated scenes for Check, Prove, Setup, After, and Models.
+  Matched the sidebar moon to Dataset and updated the app brand to moons dont talk.
+- Replaced the smooth dataset crescent with the shared pixel moon and added
+  consistent decorative pixel animations across the workspace and model library.
+- Polished Preflight, Training, and After with unnumbered titles and clearer
+  actions and empty states. Added a local pixel moon animation during training,
+  respecting reduced motion, and fixed status polling when returning to a run.
+- Corrected the info buttons' inherited minimum height so they stay circular.
+- Redesigned Setup with section icons, accessible field help, a visible budget,
+  and collapsible advanced settings. Preserve custom trainer selections and
+  empty parameter dictionaries when reopening Setup.
+- Refined the training UI with a persistent workspace header, stage navigation,
+  clearer typography, spacious forms, and responsive layouts.
+- Added a browser-local Light / Dark / System appearance preference, applied
+  before first paint and shared between app pages.
+- Simplified dataset onboarding and added explicit keyboard labels and focus
+  states. Kept dataset actions, gate behavior, approvals, and receipts unchanged.
+
 ### v0.9.0 (2026-09-07)
 
 The dataset stage does the three things it was standing in for.
