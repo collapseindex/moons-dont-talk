@@ -52,7 +52,8 @@ MOON_COMPANION = """
     <span class="moon-shadow"></span>
   </div>
   <div class="scene-caption"><span class="flight-tag" id="scene-label">STANDING BY</span>
-    <p id="scene-note">One small run. Every step on the record.</p></div>
+    <p id="scene-note">One small run. Every step on the record.</p>
+    <p class="moon-why" id="moon-why" role="status" aria-live="polite"></p></div>
 </div>
 """
 
@@ -79,6 +80,9 @@ land, and every decision the supervisor made along the way.</p>
   <span class="note" id="hint" role="status">The gate runs again first.</span>
 </div>
 <div id="run-next"></div>
+<h2>Steps</h2>
+<div class="term-wrap"><pre class="term" id="stream" aria-live="off"
+  >Waiting for the first step…</pre></div>
 <div id="charts"></div><div id="ckpts"></div>
 <h2>Timeline</h2>
 <div id="events"><div class="panel note">Nothing yet. Every decision the supervisor
@@ -155,7 +159,22 @@ TRAINING_SCRIPT = r"""
       if (j.hero) el('hero').innerHTML = j.hero;
       el('charts').innerHTML = j.charts || '';
       el('ckpts').innerHTML = j.checkpoints || '';
+      if (j.stream) {
+        const term = el('stream');
+        // Only follow the tail when the reader is already at it, so scrolling
+        // back to look at something does not get yanked forward every poll.
+        const glued = term.scrollHeight - term.scrollTop - term.clientHeight < 24;
+        term.innerHTML = j.stream;
+        if (glued) term.scrollTop = term.scrollHeight;
+      }
       if (j.events) el('events').innerHTML = j.events;
+      const health = j.health || {};
+      // The moon is what you can read across the room, so it carries the one
+      // fact that should interrupt you. It is measured, and it says what it
+      // measured: see run_health.
+      el('moon-scene').dataset.health = health.state || 'unknown';
+      el('moon-why').textContent = health.why || '';
+      el('moon-why').title = health.detail || '';
       el('go').disabled = j.running;
       el('stop').disabled = !j.running || stopping;
       // A finished run's next action is reading it, not starting another one

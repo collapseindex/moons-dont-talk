@@ -39,10 +39,8 @@ from .config import TARGET_LOCAL, TARGETS
 from .ui_style import APP_CSS, THEME_INIT, THEME_SCRIPT
 from .pixel_art import feature_scene, pixel_scene, scene_card
 from .pages_guide import FOOTER_SCRIPT, footer
-from .pages_setup import HELP_SCRIPT, setup_form
-from .pages_workflow import AFTER_EMPTY, PREFLIGHT_INTRO, TRAINING_INTRO, TRAINING_SCRIPT
+from .pages_workflow import TRAINING_INTRO, TRAINING_SCRIPT
 from .approval import APPROVED, approve, status as approval_status, summarise
-from .data import dinostomp_available, hf_fetch, hf_splits, stomp
 from .theme import base_css, moon_svg, stars
 
 HOST = "127.0.0.1"
@@ -55,24 +53,18 @@ MAX_CLASSES = 60
 CLASS_HINTS = ("label", "class", "category", "target", "kind", "type", "source",
                "species", "split", "lang", "language", "intent", "sentiment", "answer")
 
-#: The permanent record of one model, in five categories. Not a wizard: there
-#: is no step 4 of 5, no order to march through, and nothing is locked until
-#: something earlier is finished. By the time somebody opens this app the run
-#: has usually been prepared by an agent, and what they want is the record.
-#: See docs/RESPEC.md.
+#: What a browser is for. Setting a job up happens in a terminal, in an agent's
+#: session, before anybody opens a page: see AGENTS.md. What is left is the run
+#: happening now, and every run that happened. See docs/RESPEC.md.
 STAGES = [
-    ("plan", "Plan", "the data, the model, the numbers, the machine"),
-    ("preflight", "Preflight", "what was proved, and what could not be"),
-    ("run", "Run", "what happened, as it happened"),
-    ("result", "Result", "whether it actually worked"),
+    ("run", "Run", "the run happening now"),
 ]
 
-#: The names these categories had while the app was a wizard, plus Data, which
-#: is a square on Plan now: the dataset and the config arrive together as one
-#: job, and the record model already made a dataset snapshot part of a run
-#: rather than a sibling of one. Kept so a saved link still lands somewhere.
-RENAMED = {"dataset": "plan", "data": "plan", "setup": "plan",
-           "training": "run", "after": "result"}
+#: Everything the app used to be a wizard for. Data, Plan and Preflight are the
+#: agent's half; Result was Run after it stopped, which is the same page. Kept
+#: so a saved link still lands somewhere.
+RENAMED = {"dataset": "run", "data": "run", "setup": "run", "plan": "run",
+           "preflight": "run", "training": "run", "after": "run", "result": "run"}
 
 #: Not a stage. The five above are one job start to finish; this is every job
 #: you have run here, which is a different question and belongs off the path.
@@ -104,21 +96,11 @@ class Session:
         return self.work_dir / "mdt.yaml"
 
     def recorded(self, name: str) -> bool:
-        """Whether this category has anything in it yet.
+        """Whether this entry has anything in it yet.
 
-        This is a fact about the record, not a permission. Every category is
-        reachable at any time: an empty one says what would fill it, which is
-        more use than a locked one saying to come back later.
+        A fact about the record, not a permission. Nothing is ever locked.
         """
-        if name == "plan":
-            # Both halves: something to train on, and a config nobody has to
-            # approve before it can run.
-            if not self.dataset.get("ok") or not self.config_path.exists():
-                return False
-            return not approval_status(self.config_path).blocks_run
-        if name == "preflight":
-            return bool(self.gate and self.gate.get("ok") and self.gate.get("verdict") != "FAIL")
-        if name in ("run", "result"):
+        if name == "run":
             return self.run_result is not None
         return False
 
@@ -448,7 +430,6 @@ def layout(active: str, body: str, session: Optional[Session]) -> str:
         f"<em>{html.escape(blurb)}</em></span></a>"
         for slug, title, blurb in SIDE_PAGES
     )
-    from .pages_dataset import CSS as DATASET_CSS
     where = session.work_dir if session else Path(".")
     titles = dict((slug, title) for slug, title, _ in [*STAGES, *SIDE_PAGES])
     stage_label = titles.get(active, active.title())
@@ -458,8 +439,7 @@ def layout(active: str, body: str, session: Optional[Session]) -> str:
 <title>{html.escape(active.title())} · moons dont talk</title>
 <script>{THEME_INIT}</script>
 <link rel="stylesheet" href="/assets/base.css">
-<style>{APP_CSS}
-{DATASET_CSS}</style></head><body>
+<style>{APP_CSS}</style></head><body>
 <a class="skip-link" href="#workspace-main">Skip to workspace</a>
 <aside>
   {stars(3, 26)}
@@ -513,13 +493,16 @@ document.addEventListener('change', function (ev) {{
 </body></html>"""
 
 
-def page_review(s: Session, st) -> str:
+def review_block(s: Session, st) -> str:
     """What an agent proposed, and the one button that lets it run.
 
-    The form is not shown here on purpose. If the reviewer can edit the numbers
-    in the same motion as approving them, the approval stops meaning "I read
-    this" and starts meaning "I was here". Editing is a separate act: change the
-    file, and the approval voids itself."""
+    This stands in front of the Start button rather than on a page of its own,
+    because that is the only thing it was ever protecting.
+
+    No form here on purpose. If the reviewer can edit the numbers in the same
+    motion as approving them, the approval stops meaning "I read this" and
+    starts meaning "I was here". Editing is a separate act: change the file, and
+    the approval voids itself and names the field that moved."""
     from .config import ConfigError, load_config
 
     try:
@@ -558,7 +541,7 @@ until you say so. Read the numbers, especially the last three.</p>
   <div class="row" style="grid-template-columns:1fr auto auto; align-items:end">
     <div><label for="who">Your name, for the record</label><input id="who" placeholder="alex"></div>
     <button data-fn="ok">Approve this run</button>
-    <a href="/plan"><button class="ghost" type="button">Not yet</button></a>
+    <a href="/models"><button class="ghost" type="button">Not yet</button></a>
   </div>
   <p class="note" style="margin:12px 0 0">Approval is bound to the exact bytes above. Change one
   number afterwards and it voids itself, naming the field that moved. It is a record of what you
@@ -572,132 +555,13 @@ window.ok = async function () {{
   const j = await r.json();
   document.getElementById('out').innerHTML = j.ok
     ? '<div class="panel"><b class="PASS">Approved.</b> Bound to ' + j.sha.slice(0,16)
-      + '.</div><p><a href="/preflight"><button>Next: preflight →</button></a></p>'
+      + '.</div><p><a href="/run"><button>Next: preflight →</button></a></p>'
     : '<div class="err">' + j.error + '</div>';
 }}
 </script>"""
-    return layout("plan", body, s)
+    return body
 
 
-def page_plan(s: Session) -> str:
-    if s.config_path.exists():
-        st = approval_status(s.config_path)
-        if st.blocks_run:
-            return page_review(s, st)
-    c = s.config
-    train = c.get("train", {})
-
-    def val(x, default=""):
-        return html.escape(str(x if x is not None else default))
-
-    found = find_trainers(s.work_dir)
-    if found:
-        custom = bool(train.get("trainer") and train["trainer"] not in {f["spec"] for f in found})
-        opts = "".join(
-            f'<option value="{html.escape(f["spec"])}"'
-            f'{" selected" if f["spec"] == train.get("trainer") else ""}>'
-            f'{html.escape(f["spec"])}{" · " + html.escape(f["doc"]) if f["doc"] else ""}</option>'
-            for f in found
-        )
-        trainer_field = (
-            f'<select id="trainer">{opts}'
-            f'<option value="__other__"{" selected" if custom else ""}>Custom trainer…</option></select>'
-            f'<input id="trainer_other" aria-label="Custom trainer module and class" '
-            f'aria-describedby="help-trainer" style="margin-top:8px;display:{"block" if custom else "none"}" '
-            f'value="{val(train.get("trainer")) if custom else ""}" placeholder="module:Class">'
-        )
-        found_note = (f'<p class="note">Found by reading the files, not by importing them: '
-                      f'{len(found)} trainer(s). Listing what is here should not run it.</p>')
-    else:
-        trainer_field = (f'<input id="trainer" value="{val(train.get("trainer"), "")}" '
-                         f'placeholder="my_trainer:MyTrainer">')
-        found_note = ('<p class="note">No <span class="mono">Trainer</span> subclass found in this '
-                      'directory. Write one (five methods) or point at a module elsewhere.</p>')
-
-    ds = s.dataset.get("path") or (c.get("data") or {}).get("train") or ""
-    ds_note = (f'<p class="note">Training data: <span class="mono">{html.escape(str(ds))}</span>'
-               + (f' · {s.dataset["rows_seen"]:,} rows' if s.dataset.get("rows_seen") else "")
-               + "</p>") if ds else (
-        '<p class="note">No dataset chosen yet. Stage 1 picks one; the gate checks whatever is '
-        "named here.</p>")
-
-    model_name = (c.get("model") or {}).get("name") or ""
-    source = "hf"
-    if model_name and ("/" not in model_name or Path(model_name).exists()):
-        source = "local"
-
-    # Counting is cheap and local; a page that shows the number cannot be wrong
-    # about it in the way a page that asks you to remember it can.
-    from .checks.env import detect_gpus
-    seen, _how = detect_gpus()
-
-    from . import pages_dataset as pd
-
-    dino_ok, dino_note = dinostomp_available()
-    body = setup_form(c, trainer_field, found_note, ds_note, source, seen,
-                      pd.data_card(s.dataset, dino_ok, dino_note)) + pd.DETAIL + f"""
-<script>
-window.srcChanged = function () {{
-  const src = v('msource');
-  const lbl = document.getElementById('mlabel');
-  const inp = document.getElementById('model');
-  lbl.textContent = {{hf:'Repo id', local:'Path', api:'Endpoint', none:'Not used'}}[src];
-  // no literal URL here: the app asserts it renders none, and a placeholder
-  // that looks like one is indistinguishable from a real reference in a grep
-  inp.placeholder = {{hf:'org/model', local:'/models/mine', api:'your endpoint', none:''}}[src];
-  inp.disabled = (src === 'none');
-  document.getElementById('rev').disabled = (src !== 'hf');
-}}
-function trainerSpec() {{
-  const el = document.getElementById('trainer');
-  if (el && el.tagName === 'SELECT' && el.value === '__other__')
-    return document.getElementById('trainer_other').value.trim();
-  return el ? el.value.trim() : '';
-}}
-window.save = async function () {{
-  const body = {{
-    trainer: trainerSpec(), model: v('model'), revision: v('rev'),
-    max_steps: +v('steps'), batch: +v('batch'), grad_accum: +v('accum'),
-    learning_rate: v('lr'), checkpoint_every: +v('ckpt'), seed: +v('seed'),
-    max_hours: v('hours'), max_cost_usd: v('cost'), gpu_hourly_usd: v('rate'),
-    devices: +v('devices'), target: v('target'), device_name: v('device_name'),
-    output_dir: v('output_dir'), params: v('extra'),
-    dataset: {json.dumps(s.dataset.get("path", ""))}
-  }};
-  const r = await fetch('/api/config', {{method:'POST', headers:{{'content-type':'application/json'}},
-                                         body: JSON.stringify(body)}});
-  const j = await r.json();
-  document.getElementById('saved').textContent = j.ok ? ('wrote ' + j.path) : ('failed: ' + j.error);
-  if (j.ok) document.getElementById('preview').innerHTML =
-    '<h2>mdt.yaml</h2><div class="panel"><pre>' + esc(j.yaml) + '</pre></div>'
-    + '<p><a href="/preflight"><button>Next: preflight →</button></a></p>';
-}}
-function v(id) {{ const e = document.getElementById(id); return e ? e.value.trim() : ''; }}
-(function () {{
-  const el = document.getElementById('trainer');
-  if (el && el.tagName === 'SELECT') el.onchange = () => {{
-    document.getElementById('trainer_other').style.display =
-      el.value === '__other__' ? 'block' : 'none';
-  }};
-  srcChanged();
-}})();
-function esc(x) {{ return String(x).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}})[c]); }}
-</script>"""
-    # The dataset script drives the Data square and everything under it: the
-    # drop box, the picker, the Hugging Face pane, the row editor, the battery.
-    autoload = str(s.dataset.get("path", "")) if s.dataset.get("ok") else ""
-    battery = ('<button class="ghost" data-act="battery">Run the full battery</button>'
-               f'<span class="note" style="margin-left:10px">{html.escape(dino_note)}</span>'
-               if dino_ok else f'<span class="note">{html.escape(dino_note)}</span>')
-    return layout("plan", body
-                  + "<script>" + HELP_SCRIPT + "</script>"
-                  + f"<script>{pd.script(battery, autoload, pd.data_card({}, dino_ok, dino_note))}</script>",
-                  s)
-
-
-#: Every phase a finding can carry, in the order the gate works through them.
-#: The Preflight page groups by this, so a phase missing here is a check that
-#: ran and produced a finding nobody ever sees. test_pages guards it.
 PHASE_TITLES = {
     "plan": "Your data, your config, your machine",
     "memory": "What fits on this machine",
@@ -758,57 +622,128 @@ def event_timeline(events: list[dict[str, Any]], empty: str) -> str:
     return f'<div class="timeline">{"".join(rows)}</div>'
 
 
-def page_preflight(s: Session) -> str:
-    body = PREFLIGHT_INTRO + """
-<script>
-let poll = null;
-window.gate = async function (arg) {
-  const full = (arg === 'full');
-  document.getElementById('hint').textContent = full
-    ? 'launching your trainer for a few steps…' : 'checking…';
-  document.getElementById('out').innerHTML = '<div class="panel">Working…</div>';
-  await fetch('/api/gate', {method:'POST', headers:{'content-type':'application/json'},
-                            body: JSON.stringify({full: !!full})});
-  poll = setInterval(check, 900); check();
-}
-async function check() {
-  const j = await (await fetch('/api/gate/status')).json();
-  if (j.lines && j.lines.length)
-    document.getElementById('hint').textContent = j.lines[j.lines.length - 1];
-  if (!j.done) return;
-  clearInterval(poll);
-  const out = document.getElementById('out');
-  if (!j.ok) { out.innerHTML = '<div class="err">' + esc(j.error) + '</div>';
-               document.getElementById('hint').textContent = 'failed'; return; }
-  document.getElementById('hint').textContent = j.full ? 'full gate finished' : 'quick pass finished';
-  let h = '<h2>' + esc(j.coverage) + '</h2>';
-  for (const ph of j.phases) {
-    h += '<h3>' + esc(ph.title) + '</h3><div class="panel"><table><tbody>';
-    for (const c of ph.checks) h += '<tr><td class="st ' + c.status + '"><span class="dot"></span>'
-      + c.status + '</td><td class="mono">' + esc(c.check_id) + '</td><td>' + esc(c.detail) + '</td></tr>';
-    h += '</tbody></table></div>';
-  }
-  h += '<div class="panel"><b class="' + j.verdict + '">' + j.verdict + '</b> &middot; ' + esc(j.line);
-  if (j.receipt) h += '<br><span class="note">receipt <span class="mono">' + esc(j.receipt)
-    + '</span> &middot; bound to your data, config, code and environment</span>';
-  h += '</div>';
-  if (j.verdict !== 'FAIL') h += '<p><a href="/run"><button>Next: train &rarr;</button></a></p>';
-  else h += '<p class="note">Fix the FAIL rows and run the check again before starting training.</p>';
-  out.innerHTML = h;
-}
-function esc(x) { return String(x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]); }
-</script>"""
-    return layout("preflight", body, s)
+STREAM_LINES = 200
+
+
+def stream_lines(r: Any, target: Optional[int] = None) -> str:
+    """One line per step, the way it reads in a terminal.
+
+    The activity panel carries the supervisor's own lines. This is the other
+    half: what the trainer reported, step by step, so watching a run in a
+    browser shows the same thing as watching it in a shell.
+    """
+    rows = list(getattr(r, "stream", None) or [])
+    if not rows:
+        return ""
+    width = len(f"{max((x.get('step') or 0) for x in rows):,}")
+    out = []
+    for x in rows[-STREAM_LINES:]:
+        step = x.get("step")
+        line = f"step {step:>{width},}" + (f"/{target:,}" if target else "")
+        if isinstance(x.get("epoch"), int):
+            line += f"  epoch {x['epoch']}"
+            if isinstance(x.get("batch"), int):
+                line += f":{x['batch']}"
+        loss = x.get("loss")
+        line += f"  loss {loss:.4f}" if isinstance(loss, float) else "  loss     ?"
+        extra = x.get("extra") or {}
+        for key in ("grad_norm", "lr"):
+            v = extra.get(key)
+            if isinstance(v, (int, float)):
+                line += f"  {key} {float(v):.4g}"
+        for key, v in sorted(extra.items()):
+            if key not in ("grad_norm", "lr") and isinstance(v, (int, float)):
+                line += f"  {key} {float(v):.4g}"
+        st = x.get("step_time_s")
+        if isinstance(st, (int, float)) and st > 0:
+            if st >= 1:
+                line += f"  {st:.2f} s/it"
+            elif st >= 1e-3:
+                line += f"  {1.0 / st:.1f} it/s"
+            else:
+                # a step too fast to have a useful rate; the time is the fact
+                line += f"  {st * 1e6:,.0f} us/it"
+        mem = x.get("mem_peak_mb")
+        if isinstance(mem, (int, float)) and mem:
+            line += f"  {mem:,.0f} MB"
+        out.append(line)
+    return html.escape("\n".join(out))
+
+
+#: How many recent steps the gradient is judged against. Its own recent median,
+#: because there is no universal "large" gradient norm.
+GRAD_WINDOW = 30
+#: How far above that median counts as a spike.
+GRAD_SPIKE_FACTOR = 8.0
+
+
+def run_health(r: Any, cfg: Any = None) -> dict[str, Any]:
+    """Is this run still inside the envelope its config declared?
+
+    Three ways out, all measured: the loss stopped being a number, the loss rose
+    above its own minimum by more than `max_loss_blowup_factor`, or the gradient
+    norm jumped well past its own recent median. Anything the run did not report
+    cannot be judged, and this says so rather than assuming calm.
+    """
+    if r is None:
+        return {"state": "unknown", "why": "", "detail": ""}
+
+    curve = [v for _, v in (r.curve() or [])]
+    if not curve:
+        return {"state": "unknown", "why": "", "detail": "no loss reported yet"}
+
+    latest = curve[-1]
+    if latest != latest or latest in (float("inf"), float("-inf")):
+        return {"state": "unstable", "why": "loss is not a number",
+                "detail": f"the last loss the trainer reported was {latest!r}"}
+
+    floor = float(getattr(getattr(cfg, "requirements", None), "max_loss_blowup_factor", 0) or 0)
+    low = min(v for v in curve if v == v)
+    if floor > 0 and low > 0 and latest > low * floor:
+        return {"state": "unstable", "why": "the loss left its envelope",
+                "detail": (f"loss {latest:.4g} is {latest / low:.1f}x its lowest ({low:.4g}); "
+                           f"the configured limit is {floor:g}x")}
+
+    grads = [v for _, v in (r.metrics or {}).get("grad_norm", [])]
+    if len(grads) >= 4:
+        window = grads[-GRAD_WINDOW:]
+        rest = sorted(window[:-1])
+        median = rest[len(rest) // 2]
+        if median > 0 and grads[-1] > median * GRAD_SPIKE_FACTOR:
+            return {"state": "unstable", "why": "the gradient spiked",
+                    "detail": (f"grad_norm {grads[-1]:.4g} against a recent median of "
+                               f"{median:.4g}, which is {grads[-1] / median:.1f}x")}
+
+    if not grads:
+        return {"state": "ok", "why": "",
+                "detail": "the trainer reports no grad_norm, so only the loss is watched"}
+    return {"state": "ok", "why": "", "detail": "loss and gradient are inside the envelope"}
 
 
 def page_run(s: Session) -> str:
-    return layout("run", TRAINING_INTRO + "<script>" + TRAINING_SCRIPT + "</script>", s)
+    """The one page a browser is for: the run, while and after it happens.
+
+    Unless nobody has said yes to the job yet, in which case that is the only
+    thing on it.
+    """
+    if s.config_path.exists():
+        st = approval_status(s.config_path)
+        if st.blocks_run:
+            return layout("run", review_block(s, st), s)
+    return layout("run", TRAINING_INTRO + run_outcome(s)
+                  + "<script>" + TRAINING_SCRIPT + "</script>", s)
 
 
-def page_result(s: Session) -> str:
+def run_outcome(s: Session) -> str:
+    """What the finished run produced, under the live view that produced it.
+
+    This was its own page. A run that had stopped said "the record is ready to
+    inspect" and offered a link to somewhere else showing the same run with the
+    receipt attached, which is one thing wearing two URLs.
+    """
     r = s.run_result
     if r is None:
-        return layout("result", AFTER_EMPTY, s)
+        return ""
 
     summ = r.summary()
     rec = r.receipt or {}
@@ -932,10 +867,9 @@ window.verify = async function () {{
   out.innerHTML = h;
 }}
 </script>"""
-    return layout("result", '<h1>Result</h1>'
-                  '<p class="lede">Whether it actually worked: what happened, what it cost, '
-                  'and the evidence to check both.</p>'
-                  + '<div class="after-report">' + inner + "</div>", s)
+    return ('<h2 class="outcome-head">The outcome</h2>'
+            '<p class="lede">What it cost, and the evidence to check it.</p>'
+            + '<div class="after-report">' + inner + "</div>")
 
 
 def _fmt(v: Any, digits: int = 4) -> str:
@@ -966,7 +900,7 @@ def page_models(s: Session) -> str:
                 '<h2>Your model collection starts with a run.</h2>'
                 '<p>No run receipts in this workspace yet. Once a training run writes one, '
                 'it appears here. A preflight check alone does not create a trained model.</p>'
-                '<a class="workflow-link" href="/plan">Set up a run →</a>'
+                '<a class="workflow-link" href="/run">Set up a run →</a>'
                 '<a href="/run">Go to Training</a></section>')
         return layout("models", body, s)
 
@@ -1505,7 +1439,7 @@ class Handler(BaseHTTPRequestHandler):
             # content-length matters even with no body: under keep-alive the
             # client waits for one it was never told the size of.
             self.send_response(302)
-            self.send_header("location", "/plan")
+            self.send_header("location", "/run")
             self.send_header("content-length", "0")
             self.end_headers()
             return
@@ -1517,9 +1451,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("content-length", "0")
             self.end_headers()
             return
-        pages = {"/plan": page_plan, "/preflight": page_preflight,
-                 "/run": page_run, "/result": page_result, "/models": page_models,
-                 "/guide": page_guide}
+        pages = {"/run": page_run, "/models": page_models, "/guide": page_guide}
         if path in pages:
             return self.html(pages[path](s))
         if path.startswith("/models/"):
@@ -1548,68 +1480,14 @@ class Handler(BaseHTTPRequestHandler):
             r = s.run_result
             if r is not None and r.dashboard_path and Path(r.dashboard_path).exists():
                 return self.html(Path(r.dashboard_path).read_text(encoding="utf-8"))
-            return self.html(layout("result", "<h1>No dashboard yet</h1>", s), 404)
-        self.html(layout("plan", "<h1>Not found</h1>", s), 404)
+            return self.html(layout("run", "<h1>No dashboard yet</h1>", s), 404)
+        self.html(layout("run", "<h1>Not found</h1>", s), 404)
 
     def do_POST(self) -> None:  # noqa: N802
         s = self.session
         path = urlparse(self.path).path
         self.drain()               # before anything can return early
         try:
-            if path == "/api/dataset":
-                body = self.read_json()
-                p = Path(str(body.get("path", "")).strip())
-                if not p.is_absolute():
-                    p = s.work_dir / p
-                info = read_rows(p)
-                if info.get("ok"):
-                    info["checks"] = quick_checks(info, p)
-                    s.dataset = info
-                return self.json_out({**info, "card": self.data_card(s)})
-
-            if path == "/api/files/copy":
-                body = self.read_json()
-                return self.json_out(self.copy_in(s, str(body.get("name", "")),
-                                                  str(body.get("text", ""))))
-
-            if path == "/api/hf/splits":
-                name = str(self.read_json().get("dataset", "")).strip()
-                if not name:
-                    return self.json_out({"ok": False, "error": "give a dataset id"}, 400)
-                return self.json_out(hf_splits(name))
-
-            if path == "/api/hf/fetch":
-                body = self.read_json()
-                name = str(body.get("dataset", "")).strip()
-                config = str(body.get("config", "") or "default")
-                split = str(body.get("split", "") or "train")
-                if not name:
-                    return self.json_out({"ok": False, "error": "give a dataset id"}, 400)
-                # a downloaded dataset lands in the working directory as a plain
-                # file, because that is all it is once it is here
-                safe = "".join(ch if ch.isalnum() or ch in "-._" else "-"
-                               for ch in f"{name}-{config}-{split}")
-                dest = s.work_dir / "data" / f"{safe}.jsonl"
-                res = hf_fetch(name, config, split, int(body.get("n") or 500), dest)
-                if res.get("ok"):
-                    try:
-                        # forward slashes: the page puts this straight into the
-                        # path box, and a backslash there is a JS escape
-                        res["rel"] = str(Path(res["path"]).relative_to(s.work_dir)).replace(chr(92), "/")
-                    except ValueError:
-                        res["rel"] = res["path"]
-                return self.json_out(res)
-
-            if path == "/api/dataset/stomp":
-                p = self._resolve(s, str(self.read_json().get("path", "")))
-                if p is None:
-                    return self.json_out({"ok": False, "error": "no such file"}, 400)
-                result = stomp(p)
-                if result.get("ok") and s.dataset.get("path"):
-                    s.dataset["stomp"] = result
-                    self.fold_battery(s, result)
-                return self.json_out({**result, "card": self.data_card(s)})
-
             if path == "/api/config":
                 body = self.read_json()
                 # The file, not the session's copy: an agent or an editor may
@@ -1663,33 +1541,6 @@ class Handler(BaseHTTPRequestHandler):
         self.json_out({"ok": False, "error": "no such route"}, 404)
 
     # ---- actions
-    def data_card(self, s: "Session") -> str:
-        """The Data square, rendered here rather than rebuilt in JavaScript.
-
-        The square is the confirmation that a drop worked, so it has to come
-        from whatever just counted the rows. Building it a second time in the
-        browser is two implementations of one summary, and they drift."""
-        from . import pages_dataset as pd
-
-        ok, note = dinostomp_available()
-        return pd.data_card(s.dataset, ok, note)
-
-    def fold_battery(self, s: "Session", result: dict[str, Any]) -> None:
-        """Put the battery's verdict where the checks live.
-
-        Before this, running it filled a panel and the square still said the
-        battery was UNAVAILABLE, which is the state the check reports when it
-        has not run. A check that HAS run must not read as one that did not.
-        """
-        counts = result.get("counts") or {}
-        fails, warns = int(counts.get("fail", 0)), int(counts.get("warn", 0))
-        status = "FAIL" if fails else ("WARN" if warns else "PASS")
-        total = int(result.get("total") or 0)
-        detail = (f"{total} checks: {fails} fail, {warns} warn, "
-                  f"{int(counts.get('pass', 0))} pass, {int(counts.get('n/a', 0))} n/a")
-        checks = [c for c in (s.dataset.get("checks") or []) if c.get("check") != "dinostomp"]
-        checks.append({"check": "dinostomp", "status": status, "detail": detail})
-        s.dataset["checks"] = checks
     def copy_in(self, s: Session, name: str, text: str) -> dict[str, Any]:
         """Take a dropped or chosen file into the working directory.
 
@@ -1714,16 +1565,6 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "path": str(dest), "bytes": dest.stat().st_size,
                 "rel": str(dest.relative_to(s.work_dir)).replace("\\", "/")}
-
-    def _resolve(self, s: Session, raw: str) -> Optional[Path]:
-        """A path from the page, made absolute against the working directory."""
-        raw = raw.strip()
-        if not raw:
-            return None
-        p = Path(raw)
-        if not p.is_absolute():
-            p = s.work_dir / p
-        return p if p.exists() and p.is_file() else None
 
     def start_gate(self, s: Session, full: bool) -> dict[str, Any]:
         """The full gate launches the trainer, so it runs on a thread and the
@@ -1815,6 +1656,17 @@ class Handler(BaseHTTPRequestHandler):
         s.run_thread.start()
         return {"ok": True}
 
+    def loaded_config(self, s: Session) -> Any:
+        """The job as written, for the thresholds the health check reads."""
+        from .config import ConfigError, load_config
+
+        if not s.config_path.exists():
+            return None
+        try:
+            return load_config(s.config_path)
+        except ConfigError:
+            return None
+
     def train_status(self, s: Session) -> dict[str, Any]:
         alive = s.run_thread is not None and s.run_thread.is_alive()
         r = s.run_result
@@ -1848,6 +1700,8 @@ class Handler(BaseHTTPRequestHandler):
             "hero": hero,
             "charts": self.live_charts(r),
             "checkpoints": self.live_checkpoints(s),
+            "stream": stream_lines(r, getattr(r, "target_steps", None)),
+            "health": run_health(r, self.loaded_config(s)),
             "events": event_timeline(
                 [e.to_dict() for e in s.run_events],
                 "Nothing yet. Every decision the supervisor makes lands here as it happens.",

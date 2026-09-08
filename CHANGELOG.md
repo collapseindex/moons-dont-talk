@@ -1,5 +1,32 @@
 # Changelog
 
+### v0.19.0 (2026-09-08)
+
+The app collapses to the two things a browser is for.
+
+- **Run and Models, plus a Guide.** Plan, Preflight and Result are gone. Setting
+  a job up is the agent's half, in a terminal, before anybody opens a page; and
+  Result was Run after it stopped, which is the same page saying "the record is
+  ready to inspect" and offering a link to the record. Eight retired URLs
+  redirect to `/run`.
+- Added [AGENTS.md](AGENTS.md): how a coding agent drives mdt, what the exit
+  codes mean, why UNAVAILABLE is not a pass, the config keys that are wrong
+  twice over, the trainer contract and its capabilities, and what never to do.
+- Added `mdt data`: rows, columns, class balance, the checks, and the dinostomp
+  battery, with `--hf` to fetch from Hugging Face. The dataset page went, so the
+  work it did moved to where the agent is rather than being deleted with it.
+- **A terminal on the run page.** One line per step with the loss, the gradient,
+  the epoch and the rate, the way it reads in a shell. Telemetry carries the
+  epoch and the batch within it now, because only the trainer knows them.
+- **The moon goes red when the run leaves its envelope**, and says which
+  threshold it crossed and by how much: a loss that stopped being a number, a
+  loss above its own minimum by more than `max_loss_blowup_factor`, or a
+  gradient norm well past its own recent median. All three already existed as
+  numbers in the config, so the moon is measuring rather than sensing.
+- Approval moved onto Run, in front of the Start button it protects.
+- Removed `pages_setup.py` and `pages_dataset.py`, the dataset and Hugging Face
+  routes, and the pages nothing could reach.
+
 ### v0.18.0 (2026-09-08)
 
 - **Fixed: the loss chart had no styling in the app.** Its rules lived inside

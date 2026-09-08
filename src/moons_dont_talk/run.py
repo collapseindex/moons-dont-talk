@@ -51,6 +51,9 @@ from .receipt import build_receipt, stamp_now, write_receipt
 PHASE_RUN = "run"
 CHECKPOINT_PREFIX = "step-"
 STATE_FILE = ".mdt_checkpoint.json"
+#: How many step lines the run page keeps. It shows the tail of a run, and
+#: holding a hundred thousand rows to display forty is a leak with a view.
+STREAM_KEEP = 400
 POLL_S = 0.5
 STDERR_TAIL_CHARS = 4000
 
@@ -155,6 +158,11 @@ class RunResult:
     stopped_reason: Optional[str] = None
     hung_reason: Optional[str] = None
     telemetry_path: Optional[str] = None
+    #: One entry per step, as the trainer reported it: the stream the run page
+    #: shows. Bounded, because a 100,000 step run should not hold 100,000 rows
+    #: of it in memory to display the last forty.
+    stream: list[dict[str, Any]] = field(default_factory=list)
+    epoch: int = 0
     dashboard_path: Optional[str] = None
     receipt: Optional[dict[str, Any]] = None
     receipt_path: Optional[Path] = None
@@ -467,6 +475,15 @@ def run_training(
             for ev in events:
                 kind = ev.get("event")
                 if kind == EVENT_STEP:
+                    if isinstance(ev.get("epoch"), int):
+                        result.epoch = ev["epoch"]
+                    result.stream.append({
+                        "step": ev.get("step"), "loss": parse_loss(ev.get("loss")),
+                        "epoch": ev.get("epoch"), "batch": ev.get("batch_in_epoch"),
+                        "step_time_s": ev.get("step_time_s"),
+                        "mem_peak_mb": ev.get("mem_peak_mb"),
+                    })
+                    del result.stream[:-STREAM_KEEP]
                     step = ev.get("step")
                     loss = parse_loss(ev.get("loss"))
                     now = time.perf_counter()
@@ -483,6 +500,9 @@ def run_training(
                     record("checkpoint", f"Checkpoint written at step {ev['step']}",
                            step=ev["step"], at_s=told_at(ev), path=ev.get("path"))
                 elif kind in ("metrics", "eval") and isinstance(ev.get("step"), int):
+                    if result.stream and result.stream[-1]["step"] == ev.get("step"):
+                        result.stream[-1].setdefault("extra", {}).update(
+                            {k: v for k, v in (ev.get("metrics") or {}).items()})
                     for key, val in (ev.get("metrics") or {}).items():
                         try:
                             f = float(val)

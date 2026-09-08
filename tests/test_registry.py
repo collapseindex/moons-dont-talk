@@ -163,4 +163,4 @@ def test_the_models_page_says_so_when_nothing_has_been_trained(workspace):
     page = ui.page_models(ui.Session(work_dir=workspace))
     assert "No run receipts in this workspace yet" in page
     assert "preflight check alone does not create a trained model" in page
-    assert 'href="/plan"' in page
+    assert 'href="/run"' in page, "and it points at the one page there is"

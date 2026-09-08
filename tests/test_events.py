@@ -209,3 +209,57 @@ def test_an_empty_timeline_says_so_rather_than_rendering_nothing(workspace):
     html = ui.event_timeline([], "Nothing yet.")
     assert "Nothing yet." in html
     assert "<details" not in html
+
+
+# ---------------------------------------------------------------- the moon
+def test_the_moon_measures_instability_rather_than_sensing_it():
+    """A moon that changes colour on a feeling is a mood ring.
+
+    Each of these is a threshold that already existed:
+    `requirements.max_loss_blowup_factor` is in the config because of D-006, a
+    loss that exploded 250x while staying finite and only earned a soft WARN.
+    """
+    import types
+
+    from moons_dont_talk.ui import run_health
+
+    class Fake:
+        def __init__(self, losses, grads=()):
+            self._c = list(enumerate(losses, 1))
+            self.metrics = {"grad_norm": list(enumerate(grads, 1))}
+
+        def curve(self):
+            return self._c
+
+    cfg = types.SimpleNamespace(
+        requirements=types.SimpleNamespace(max_loss_blowup_factor=5.0))
+
+    calm = run_health(Fake([2.0, 1.2, 0.8, 0.5]), cfg)
+    assert calm["state"] == "ok"
+    assert "no grad_norm" in calm["detail"], "and it says what it could not watch"
+
+    blown = run_health(Fake([2.0, 0.5, 0.6, 6.1]), cfg)
+    assert blown["state"] == "unstable"
+    assert "12.2x" in blown["detail"] and "5x" in blown["detail"], (
+        "the reason carries the number and the threshold it crossed"
+    )
+
+    nan = run_health(Fake([2.0, 0.5, float("nan")]), cfg)
+    assert nan["state"] == "unstable" and "not a number" in nan["why"]
+
+    spike = run_health(Fake([1.0, 0.9, 0.8, 0.8], grads=[1.0, 1.1, 0.9, 40.0]), cfg)
+    assert spike["state"] == "unstable" and "gradient" in spike["why"]
+
+    assert run_health(Fake([]), cfg)["state"] == "unknown", "no data is not calm"
+    assert run_health(None, cfg)["state"] == "unknown"
+
+
+def test_a_run_inside_its_envelope_is_never_called_unstable(workspace):
+    """Against a real run, not a fixture."""
+    from moons_dont_talk.config import load_config
+    from moons_dont_talk.ui import run_health
+
+    result, _ = train(workspace)
+    cfg = load_config(workspace / "mdt.json")
+
+    assert run_health(result, cfg)["state"] == "ok"

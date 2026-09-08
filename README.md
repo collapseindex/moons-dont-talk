@@ -8,7 +8,7 @@
 
 **Moons don't talk. Receipts do.**
 
-<sub>v0.18.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
+<sub>v0.19.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
 
 A training run is a launch. Almost nobody runs the preflight, and almost
 nobody keeps the flight recorder either.
@@ -214,51 +214,34 @@ of what a job config can hold, and anything it has no field for, such as
 `max_seq_len`, `run.stall_factor` or an eval split, is carried through untouched.
 
 
-Four categories in a sidebar. Not a wizard: there is no step 3 of 4, nothing is
-locked until something earlier finishes, and every entry is reachable at any
-time. By the time somebody opens this app the run has usually been prepared
-elsewhere, so what they want is the record. See [docs/RESPEC.md](docs/RESPEC.md).
+The browser does two things and nothing else:
 
-| category | what it holds |
+| | |
 |---|---|
-| **Plan** | the whole job in four squares: **Data** (the file or the Hugging Face pull, the rows, the columns, the class balance, with the preview and the dinostomp battery in a sheet the square opens), **Model**, **Training** and **Machine**. Becomes a **review screen** marked `NEEDS REVIEW` when somebody else wrote the config |
-| **Preflight** | what was proved, and what could not be: the quick pass, or the full gate that launches your trainer for real steps, proves the checkpoint restores in a fresh process, and measures what fits |
-| **Run** | what happened, as it happens: the moon, the loss curve, gradient norm, the checkpoints as they land, the [timeline](#the-timeline), and a stop button |
-| **Result** | whether it actually worked: what it cost, the checkpoints on disk, every check, and a button that re-derives the receipt |
+| **Run** | the run happening now: the moon, the loss, the gradient, a terminal that mirrors the steps as they go by, the checkpoints as they land, and every decision the supervisor made with the evidence behind it. When it stops, the receipt and what it cost land on the same page. |
+| **Models** | every run this workspace has done, read back off its receipts, grouped into families, with a diff between any two. |
 
-Data and Plan were separate pages until v0.15.0. They merged because the dataset
-and the config arrive together as one job when an agent brings them, and because
-a dataset snapshot was always part of a run rather than a sibling of one. The
-Data square is a summary when something is bound to the run and the intake when
-nothing is: showing a drop box to somebody whose data is already chosen is
-asking a question that has been answered.
+Plus a **Guide**, and a footer with Privacy, License and Terms.
 
-A mark beside a category means it holds something. It is a fact about the
-record, not a permission. An empty category says what would fill it, which is
-more use than a locked one saying to come back later.
+**Setting a job up is not in the browser.** There is no wizard, no form and no
+drop box: an agent writes `mdt.yaml`, runs `mdt data` and `mdt gate` in a
+terminal, and opens this when there is something to watch. That is what
+[AGENTS.md](AGENTS.md) is for. The app was a five-stage wizard, then four record
+categories, and is now the two things a browser is actually for.
 
-The wizard's URLs (`/dataset`, `/data`, `/setup`, `/training`, `/after`) redirect
-to the ones that replaced them, so a saved link still lands somewhere.
+The URLs it used to have (`/dataset`, `/data`, `/setup`, `/plan`, `/preflight`,
+`/training`, `/after`, `/result`) all land on `/run`, so a saved link still
+works.
 
-Beside the four, off the path: **Models** and **Guide**. Every page carries a
-footer with **Privacy**, **License** and **Terms**, which open in place. The
-privacy notice names the one thing that ever leaves your machine, a Hugging Face
-fetch you ask for by name, and a test asserts no page carries an outbound
-reference of any kind.
+**The moon goes red when the run leaves its envelope.** Not on a feeling: a loss
+that stops being a number, a loss above its own minimum by more than
+`requirements.max_loss_blowup_factor`, or a gradient norm well past its own
+recent median. It says which one and by how much, because a moon that changes
+colour without a reason is a mood ring.
 
-**Models**: everything you have trained in
-this directory, read back off the receipts, grouped into families with their
-[ancestry and diffs](#lineage-and-the-diff-between-two-runs). There is no separate database,
-because a receipt already records the data, config, code and environment behind
-a run, so the list cannot drift from what happened. Each row links to what that
-run was, what the trainer reported, whether the weights are still on disk, and
-every check it passed or failed.
-
-The page says plainly what it is not: these numbers describe runs, not quality.
-Loss is not comparable across objectives, and a metric a trainer reports about
-itself is a claim rather than a measurement. Metrics are carried as final,
-lowest and highest with no "best" column, because whether high or low is better
-depends on what the number means and mdt does not know.
+**A config an agent wrote is inert until a person approves it.** Run becomes the
+review screen, marked `NEEDS REVIEW`, standing in front of the Start button
+rather than a page away from it.
 
 Trainers in the sidebar's directory are found by **reading the files, never
 importing them**. Listing what is in a directory should not run what is in it,

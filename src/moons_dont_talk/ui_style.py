@@ -636,3 +636,35 @@ dialog.sheet { max-width:min(1040px,94vw); }
 from .dashboard import CHART_CSS  # noqa: E402
 
 APP_CSS += CHART_CSS
+
+APP_CSS += r"""
+/* The step stream, as it reads in a shell. */
+.term-wrap { border:1px solid var(--rule); border-radius:12px; background:var(--sky);
+  overflow:hidden; }
+.term { margin:0; padding:16px 18px; max-height:300px; overflow:auto;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:12px; line-height:1.75; color:var(--ink2); white-space:pre;
+  font-variant-numeric:tabular-nums; }
+.term::-webkit-scrollbar { width:10px; height:10px; }
+.term::-webkit-scrollbar-thumb { background:var(--rule); border-radius:6px; }
+"""
+
+APP_CSS += r"""
+/* An unstable run. The colour is a measurement, not a mood: run_health says
+   which threshold it crossed and by how much, and the text says so too. */
+.moon-scene[data-health="unstable"] { background-image:radial-gradient(ellipse at 50% 42%,
+  color-mix(in srgb, var(--fail) 26%, transparent), transparent 64%); }
+.moon-scene[data-health="unstable"] .pal-body { fill:var(--fail); }
+.moon-scene[data-health="unstable"] .pal-shade { fill:var(--fail); opacity:.35; }
+.moon-scene[data-health="unstable"] .pal-cheeks { fill:var(--bg); opacity:.5; }
+.moon-scene[data-health="unstable"] .moon-shadow { background:var(--fail); }
+.moon-scene[data-health="unstable"] .pixel-star { color:var(--fail); }
+.moon-scene[data-health="unstable"] .moon-pal { animation:moon-panic .5s steps(4,end) infinite; }
+@keyframes moon-panic { 0%,100% { transform:translate(0,0) rotate(-6deg); }
+                        25% { transform:translate(-3px,-2px) rotate(5deg); }
+                        50% { transform:translate(3px,2px) rotate(-4deg); }
+                        75% { transform:translate(-2px,3px) rotate(6deg); } }
+.moon-why { color:var(--fail); font-size:12px; font-weight:600; margin:8px 0 0;
+            text-transform:uppercase; letter-spacing:.05em; }
+.moon-why:empty { display:none; }
+"""

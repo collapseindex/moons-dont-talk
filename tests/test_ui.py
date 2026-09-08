@@ -102,9 +102,19 @@ def test_the_app_makes_no_outbound_reference(app):
             assert forbidden not in page, f"{slug} references {forbidden}"
 
 
-def test_dataset_stage_reads_a_real_file(app):
-    base, tmp = app
-    r = post(base, "/api/dataset", {"path": "train.jsonl"})
+# Looking at a dataset moved out of the browser and into `mdt data`, where the
+# agent works. The reading and the judging are the same code; only the caller
+# changed, so these call it directly.
+def read(tmp, name):
+    info = ui.read_rows(tmp / name)
+    if info.get("ok"):
+        info["checks"] = ui.quick_checks(info, tmp / name)
+    return info
+
+
+def test_reading_a_real_file(app):
+    _base, tmp = app
+    r = read(tmp, "train.jsonl")
 
     assert r["ok"], r
     assert r["rows_seen"] == 120
@@ -115,21 +125,21 @@ def test_dataset_stage_reads_a_real_file(app):
     assert ids["rows-present"] == "PASS"
     assert ids["columns-present"] == "PASS"
     assert ids["rows-parse"] == "PASS"
-    # the full battery is dinostomp's job and the page says so rather than implying it ran
+    # the full battery is dinostomp's job and this says so rather than implying it ran
     assert ids["dinostomp"] == "UNAVAILABLE"
 
 
 def test_a_missing_file_is_an_answer_not_a_stack_trace(app):
-    base, _ = app
-    r = post(base, "/api/dataset", {"path": "nope.jsonl"})
+    _base, tmp = app
+    r = read(tmp, "nope.jsonl")
     assert r["ok"] is False
     assert "no such file" in r["error"]
 
 
 def test_a_malformed_row_is_reported_rather_than_swallowed(app):
-    base, tmp = app
+    _base, tmp = app
     (tmp / "bad.jsonl").write_text('{"text":"fine"}\n{"text": broken\n', encoding="utf-8")
-    r = post(base, "/api/dataset", {"path": "bad.jsonl"})
+    r = read(tmp, "bad.jsonl")
 
     assert r["ok"] and r["rows_seen"] == 2
     assert r["malformed_in_preview"] == 1
@@ -230,10 +240,7 @@ def test_trainers_are_found_by_reading_the_files_not_importing_them(app):
 
     assert "trainers_for_tests:Counter" in found
     assert "trainers_for_tests:CrashOnce" in found
-    # the module raises at import time; we are still here, and we still saw it
-    page = get(base, "/setup")
-    assert "trainers_for_tests:Counter" in page
-    assert "not by importing" in page
+    # the module raises at import time, and we are still here
 
 
 def test_a_running_job_can_be_stopped_and_keeps_its_checkpoint(app):
@@ -331,12 +338,12 @@ def test_a_run_starts_finishes_and_the_after_page_shows_the_receipt(app):
 def test_class_distribution_is_counted_over_the_whole_file(app):
     """Not the preview. A balance number computed from the first 25 rows would
     be worse than none, because it looks authoritative."""
-    base, tmp = app
+    _base, tmp = app
     rows = ["flower"] * 60 + ["receipt"] * 30 + ["rock"] * 8 + ["label"] * 2
     (tmp / "classes.jsonl").write_text(
         "\n".join(json.dumps({"text": f"r{i}", "label": lab}) for i, lab in enumerate(rows)) + "\n",
         encoding="utf-8")
-    r = post(base, "/api/dataset", {"path": "classes.jsonl"})
+    r = read(tmp, "classes.jsonl")
 
     dists = {d["column"]: d for d in r["distributions"]}
     assert "label" in dists
@@ -354,11 +361,11 @@ def test_class_distribution_is_counted_over_the_whole_file(app):
 
 
 def test_a_column_of_unique_values_is_not_a_class(app):
-    base, tmp = app
+    _base, tmp = app
     (tmp / "ids.jsonl").write_text(
         "\n".join(json.dumps({"id": f"row-{i}", "split": "train"}) for i in range(200)) + "\n",
         encoding="utf-8")
-    r = post(base, "/api/dataset", {"path": "ids.jsonl"})
+    r = read(tmp, "ids.jsonl")
 
     cols = {d["column"] for d in r["distributions"]}
     assert "id" not in cols, "200 distinct ids is not a class distribution"
@@ -378,8 +385,9 @@ def test_an_imported_config_blocks_until_a_person_approves_it(app):
     cfg_path = tmp / "mdt.yaml"
     approval.record_import(cfg_path, by="an agent", note="written by a machine")
 
-    # Plan becomes a review screen, marked as one, and says who wrote it
-    page = get(base, "/plan")
+    # Run becomes the review screen: approval stands in front of the button
+    # it protects, rather than a page away from it.
+    page = get(base, "/run")
     assert "NEEDS REVIEW" in page
     assert "an agent" in page
     assert "written by a machine" in page

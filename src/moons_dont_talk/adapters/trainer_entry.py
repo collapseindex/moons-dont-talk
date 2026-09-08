@@ -237,6 +237,8 @@ def main() -> int:
                     loader_wait_s=loader_wait,
                     mem_peak_mb=extra.pop("mem_peak_mb", None),
                     loss_resolution=extra.pop("loss_resolution", None),
+                    epoch=ctx.epoch,
+                    batch_in_epoch=ctx.batch_in_epoch,
                 )
                 if extra:
                     tele._emit({"event": "metrics", "step": ctx.step, "metrics": extra})

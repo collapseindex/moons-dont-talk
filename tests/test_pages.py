@@ -29,10 +29,7 @@ NODE = shutil.which("node")
 def pages(work_dir: Path) -> dict[str, str]:
     s = ui.Session(work_dir=work_dir)
     out = {
-        "plan": ui.page_plan(s),
-        "preflight": ui.page_preflight(s),
         "run": ui.page_run(s),
-        "result": ui.page_result(s),
         "models": ui.page_models(s),
         "guide": ui.page_guide(s),
     }
@@ -102,28 +99,25 @@ def test_no_page_emits_a_doubled_brace_in_its_css(work):
                 )
 
 
-def test_the_drop_box_is_the_only_way_in(work):
-    """One question, one answer.
+def test_the_app_no_longer_sets_a_job_up(work):
+    """Setting up is the agent's half, in a terminal, before a page is opened.
 
-    Data has carried three intakes at various points: a tab strip, a path field
-    with a directory browser, and the box. Each one that stays is another thing
-    a person has to rule out before they can start. Only the box remains, and
-    it is inside the Data square on Plan now.
+    The app carried an intake for a long time: a tab strip, then a path field
+    and a directory browser, then a drop box. All of it existed to collect
+    input that an agent now supplies before anybody opens a browser. See
+    AGENTS.md.
     """
-    page = ui.page_plan(ui.Session(work_dir=work))
+    page = ui.page_run(ui.Session(work_dir=work))
 
-    assert 'id="dropbox"' in page
-    assert 'data-act="choose"' in page, "Choose a file"
-    assert 'data-act="hf"' in page, "Hugging Face"
-    assert "Drop a dataset here" in page
-
-    for gone, what in [('id="t-local"', "the old tab strip"),
-                       ('id="t-hf"', "the old tab strip"),
+    for gone, what in [('id="dropbox"', "the drop box"),
+                       ('data-act="choose"', "the file picker"),
+                       ('data-act="hf"', "the Hugging Face pane"),
                        ('id="hereblock"', "the working-directory fallback"),
                        ('id="p"', "the path field"),
-                       ('id="browser"', "the directory browser"),
-                       ("dataset-guide", "the 01/02/03 strip")]:
-        assert gone not in page, f"{what} is back on stage 1"
+                       ("dataset-guide", "the 01/02/03 strip"),
+                       ('id="trainer"', "the trainer picker"),
+                       ('id="max_steps"', "the settings form")]:
+        assert gone not in page, f"{what} is back"
 
 
 #: Words that may sit in an `animation:` shorthand without naming a keyframe set.
@@ -276,61 +270,6 @@ if (failures.length) { console.error(failures.join('\n')); process.exitCode = 1;
         finally:
             Path(payload).unlink(missing_ok=True)
         assert result.returncode == 0, f"{name}:\n{result.stderr}"
-
-
-def test_the_data_square_answers_after_a_drop(work):
-    """The square is the confirmation, so the server has to render it.
-
-    It used to fill a region below the grid and leave the square still saying
-    "Drop a dataset here", so the only way to see that a drop had worked was to
-    change page and come back.
-    """
-    from moons_dont_talk import pages_dataset as pd
-
-    empty = pd.data_card({}, False, "not installed")
-    assert 'id="data-card"' in empty, "the script replaces it by id"
-    assert "Drop a dataset here" in empty
-
-    loaded = pd.data_card(
-        {"ok": True, "path": "/w/data/train.jsonl", "rel": "data/train.jsonl",
-         "rows_seen": 240, "exact_count": True, "columns": ["text", "label"],
-         "checks": [{"check": "rows-present", "status": "PASS"},
-                    {"check": "dinostomp", "status": "UNAVAILABLE"}]},
-        False, "not installed")
-
-    assert 'id="data-card"' in loaded
-    assert "Drop a dataset here" not in loaded, "an answered question stops being asked"
-    assert "240" in loaded and "data/train.jsonl" in loaded
-    for act in ("quality", "rows", "swap"):
-        assert f'data-act="{act}"' in loaded
-
-
-def test_running_the_battery_shows_up_on_the_square(work):
-    """A check that HAS run must not keep reading as one that did not."""
-    from moons_dont_talk import pages_dataset as pd
-
-    base = {"ok": True, "path": "/w/train.jsonl", "rel": "train.jsonl",
-            "rows_seen": 10, "columns": ["text"]}
-
-    before = pd.data_card({**base, "checks": [
-        {"check": "rows-present", "status": "PASS"},
-        {"check": "dinostomp", "status": "UNAVAILABLE"}]}, True, "ok")
-    assert "battery" not in before
-
-    after = pd.data_card({**base, "checks": [
-        {"check": "rows-present", "status": "PASS"},
-        {"check": "dinostomp", "status": "WARN", "detail": "98 checks: 0 fail, 2 warn"}]},
-        True, "ok")
-    assert "battery 98 checks: 0 fail, 2 warn" in after
-    assert 'class="WARN"' in after, "the line takes the colour of the loudest check"
-
-
-def test_the_dataset_detail_is_a_sheet_not_a_page_below_the_grid(work):
-    page = ui.page_plan(ui.Session(work_dir=work))
-
-    assert 'id="datasheet"' in page and "<dialog" in page
-    assert 'id="sheet-quality"' in page and 'id="sheet-rows"' in page
-    assert 'id="dataset-detail"' not in page, "the region under the grid is gone"
 
 
 def test_the_loss_chart_is_styled_wherever_it_is_drawn(work):

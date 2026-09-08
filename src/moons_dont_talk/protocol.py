@@ -124,6 +124,8 @@ class TelemetryWriter:
         loader_wait_s: Optional[float] = None,
         mem_peak_mb: Optional[float] = None,
         loss_resolution: Optional[float] = None,
+        epoch: Optional[int] = None,
+        batch_in_epoch: Optional[int] = None,
     ) -> None:
         payload = {
             "event": EVENT_STEP,
@@ -132,6 +134,11 @@ class TelemetryWriter:
             "step_time_s": step_time_s,
             "loader_wait_s": loader_wait_s,
             "mem_peak_mb": mem_peak_mb,
+            # Where this step sits in the data, which only the trainer knows.
+            # "step 240 of 400" and "step 240, batch 118 of epoch 2" are
+            # different amounts of information.
+            "epoch": epoch,
+            "batch_in_epoch": batch_in_epoch,
         }
         if loss_resolution is not None:
             payload["loss_resolution"] = loss_resolution

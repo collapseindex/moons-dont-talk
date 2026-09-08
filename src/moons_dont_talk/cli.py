@@ -151,6 +151,81 @@ def cmd_approve(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_data(args: argparse.Namespace) -> int:
+    """Rows, columns, class balance, the checks, and the battery if asked.
+
+    This is the half of the old app that was worth keeping when the browser
+    stopped setting jobs up: a person or an agent looking at a file before
+    committing anything to it. Fetching from Hugging Face lives here too,
+    because it is the one outbound request mdt makes and it should be asked for
+    by name, out loud, in a command.
+    """
+    from .data import dinostomp_available, hf_fetch, stomp
+    from .ui import quick_checks, read_rows
+
+    path = Path(args.path) if args.path else None
+
+    if args.hf:
+        target = Path(args.out) if args.out else Path(f"{args.hf.replace('/', '_')}.jsonl")
+        print(f"fetching {args.hf} [{args.hf_config or 'default'}/{args.split}] "
+              f"-> {target}  ({args.n} rows)")
+        got = hf_fetch(args.hf, args.hf_config, args.split, args.n, target)
+        if not got.get("ok"):
+            print(f"could not fetch: {got.get('error')}", file=sys.stderr)
+            return EXIT_FAIL
+        print(f"wrote {got['rows']:,} rows to {got['path']}")
+        path = Path(got["path"])
+
+    if path is None:
+        print("give a file, or --hf to fetch one", file=sys.stderr)
+        return EXIT_ERROR
+
+    info = read_rows(path)
+    if not info.get("ok"):
+        print(f"{path}: {info.get('error')}", file=sys.stderr)
+        return EXIT_ERROR
+
+    # read_rows already worked the distributions out while it was counting.
+    info["checks"] = quick_checks(info, path)
+
+    rows = info.get("rows_seen") or 0
+    print(f"\n{path}")
+    print(f"  {rows:,} row(s){'' if info.get('exact_count') else '+'}"
+          f"  {info.get('bytes', 0) / 1e6:.2f} MB")
+    print(f"  columns: {', '.join(info.get('columns') or []) or 'none found'}")
+    for d in info.get("distributions") or []:
+        top = "  ".join(f"{v['value']} {v['pct']:.0f}%" for v in d["values"][:4])
+        print(f"  {d['column']}: {d['distinct']} distinct   {top}")
+
+    print()
+    worst = 0
+    for c in info["checks"]:
+        status = c.get("status", "NA")
+        worst = max(worst, {"FAIL": 2, "WARN": 1}.get(status, 0))
+        print(f"  {status:<12} {c.get('check', ''):<22} {c.get('detail', '')}")
+
+    if args.battery:
+        ok, note = dinostomp_available()
+        if not ok:
+            print(f"\n  UNAVAILABLE  battery                {note}")
+        else:
+            result = stomp(path)
+            if not result.get("ok"):
+                print(f"\n  UNAVAILABLE  battery                {result.get('error')}")
+            else:
+                counts = result.get("counts") or {}
+                worst = max(worst, 2 if counts.get("fail") else (1 if counts.get("warn") else 0))
+                print(f"\n  battery: {result.get('total', 0)} checks, "
+                      f"{counts.get('fail', 0)} fail, {counts.get('warn', 0)} warn, "
+                      f"{counts.get('pass', 0)} pass, {counts.get('n/a', 0)} n/a")
+                for f in result.get("findings") or []:
+                    if f.get("level") in ("fail", "warn"):
+                        print(f"  {f['level'].upper():<12} {f.get('slug', ''):<22} {f.get('detail', '')}")
+
+    # a warning is not a failure: the file is usable and something is worth reading
+    return EXIT_FAIL if worst == 2 else EXIT_OK
+
+
 def cmd_ui(args: argparse.Namespace) -> int:
     from .ui import DEFAULT_PORT, serve
 
@@ -231,9 +306,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="re-approve one that is already approved")
     p.set_defaults(func=cmd_approve)
 
+    p = sub.add_parser("data", help="look at a dataset: rows, columns, checks, the full battery")
+    p.add_argument("path", nargs="?", help="a local JSONL, NDJSON, JSON, CSV or TSV file")
+    p.add_argument("--battery", action="store_true",
+                   help="also run the dinostomp battery, if it is installed")
+    p.add_argument("--hf", metavar="DATASET",
+                   help="fetch from Hugging Face first; the one outbound request mdt makes")
+    p.add_argument("--split", default="train", help="which split to fetch (default: train)")
+    p.add_argument("--config", dest="hf_config", default=None, help="which config to fetch")
+    p.add_argument("-n", type=int, default=500, help="how many rows to fetch (default: 500)")
+    p.add_argument("--out", default=None, help="where to write the fetched rows")
+    p.set_defaults(func=cmd_data)
+
     p = sub.add_parser("ui", help="the five stages in a browser: dataset, setup, preflight, training, after")
     p.add_argument("-d", "--dir", help="working directory holding mdt.yaml (default: here)")
-    p.add_argument("--port", type=int, help=f"port on 127.0.0.1 (default: 8765)")
+    p.add_argument("--port", type=int, help="port on 127.0.0.1 (default: 8765)")
     p.add_argument("--no-open", action="store_true", help="do not open a browser")
     p.set_defaults(func=cmd_ui)
 

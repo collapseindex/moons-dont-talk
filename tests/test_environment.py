@@ -180,15 +180,17 @@ def test_no_probe_means_unavailable_not_pass(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- the page
-def test_setup_shows_the_environment_and_the_count_it_can_see(tmp_path, monkeypatch):
-    monkeypatch.setattr("moons_dont_talk.checks.env.detect_gpus", lambda: (3, "test"))
-    page = ui.page_plan(ui.Session(work_dir=tmp_path, config={
-        "train": {"trainer": "t:T", "num_devices": 8},
-        "environment": {"target": "modal", "device": "A100-40GB"},
-    }))
+def test_the_environment_survives_a_round_trip_through_the_config(tmp_path):
+    """Setup was a page once. The fields it wrote are still the fields that run.
 
-    assert 'id="target"' in page and 'id="devices"' in page and 'id="device_name"' in page
-    assert '<option value="modal" selected>' in page
-    assert 'value="8"' in page, "the declared count is what the field shows"
-    assert "A100-40GB" in page
-    assert "3</strong> GPU(s) visible" in page, "and what this machine actually has"
+    The form went with the wizard: an agent writes mdt.yaml now. What has to
+    keep working is that these values reach the config and come back out.
+    """
+    cfg = ui.build_config(dict(FORM, devices=8, target="modal",
+                               device_name="A100-40GB"), tmp_path, {})
+    (tmp_path / "mdt.json").write_text(json.dumps(cfg), encoding="utf-8")
+    loaded = load_config(tmp_path / "mdt.json")
+
+    assert loaded.train.num_devices == 8
+    assert loaded.environment.target == "modal"
+    assert loaded.environment.device == "A100-40GB"
