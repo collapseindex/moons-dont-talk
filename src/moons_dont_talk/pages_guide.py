@@ -2,8 +2,8 @@
 
 Everything here is a statement about what this tool does, so every claim in it
 has to be checkable against the code. The privacy notice in particular is not
-marketing: `tests/test_ui.py` asserts no page references an outbound URL, and
-the Hugging Face fetch is the one exception, named as such.
+marketing: a test asserts no page references an outbound URL, and another
+asserts nothing in the served app can reach the network at all.
 """
 
 from __future__ import annotations
@@ -21,19 +21,25 @@ to 127.0.0.1, so nothing outside this computer can reach it, and nothing is
 served to anyone else.</p>
 
 <h4>What leaves this machine</h4>
-<p>One thing, and only when you ask for it by name: <b>fetching a dataset from
-Hugging Face</b>. You type an id, press a button, and the rows are written to a
-local file. Everything after that treats it as what it is, a file here.</p>
-<p>That is the whole list. There is no telemetry, no analytics, no crash
-reporting, no update check, and no account. The pages carry no external
-stylesheet, script, font or image: the typeface is embedded in the page itself
-so that opening it makes no request at all. A test asserts that every page is
-free of outbound references, because a promise nobody checks is a wish.</p>
+<p><b>Nothing.</b> Not "nothing important": the app has no code that can reach
+the network. There is no telemetry, no analytics, no crash reporting, no update
+check and no account, and the pages carry no external stylesheet, script, font
+or image. The typeface is embedded in the page itself, so opening it makes no
+request at all.</p>
+<p>Two tests hold that: one asserts no page contains an outbound reference, and
+one asserts nothing the server imports can open a connection. A promise nobody
+checks is a wish.</p>
+<p>The one thing in this project that <i>can</i> talk to the internet is
+<code>mdt data --hf</code>, which fetches a dataset from Hugging Face. It is a
+command you type, in a terminal, naming what you want. It is not in this app.</p>
 
 <h4>What is written to disk</h4>
-<p>Inside the working directory you pointed this at: your config, checkpoints,
-telemetry, receipts and dashboards. A dataset you choose is <b>copied</b> into
-that directory; the original is not moved or altered.</p>
+<p>Nothing, from here. This app reads: your config, the telemetry a run is
+writing, and the receipts of runs that finished. The only thing it writes is a
+one-line file asking a run to stop, when you press Stop, which the run deletes
+on its way out.</p>
+<p>Everything else in the working directory was put there by <code>mdt run</code>
+in your terminal: checkpoints, telemetry, receipts and dashboards.</p>
 
 <h4>Your appearance setting</h4>
 <p>Light, Dark or System is kept in this browser's local storage. It never
@@ -136,21 +142,50 @@ check as carefully as what it could.</p>
 
 <div class="guide-grid">
   <section class="panel">
-    <h2>The four categories</h2>
-    <p>Not steps. Nothing is locked, nothing waits, and every one is open from the start.
-    By the time most people open this app the run has been prepared somewhere else, so what
-    they want is the record.</p>
+    <h2>Who does what</h2>
+    <p>The split is the whole design. Setting a job up happens in a terminal, in a coding
+    agent\'s session, before anybody opens a browser.</p>
     <dl class="guide-list">
-      <dt>Plan</dt><dd>The data, the model, the numbers and the machine. Written here or
-        handed over by an agent, it ends up in the same file.</dd>
-      <dt>Preflight</dt><dd>What was proved, and what could not be. A quick pass reads your
-        data, config and machine. The full gate launches your trainer for real steps, proves
-        a checkpoint restores in a fresh process, and measures what fits.</dd>
-      <dt>Run</dt><dd>What happened, as it happens, with every decision the supervisor made
-        and the evidence behind it.</dd>
-      <dt>Result</dt><dd>Whether it actually worked: the receipt, the cost, the checkpoints,
-        and a button that re-derives all of it.</dd>
+      <dt>Your agent</dt><dd>Talks to you, finds and converts the data, writes
+        <span class="mono">mdt.yaml</span>, runs the checks, explains what came back. See
+        <span class="mono">AGENTS.md</span> in the repository.</dd>
+      <dt>mdt</dt><dd>Decides whether the job is viable, proves it, runs it, and returns
+        evidence. In your terminal: <span class="mono">mdt data</span>,
+        <span class="mono">mdt gate</span>, <span class="mono">mdt run</span>.</dd>
+      <dt>This page\'s app</dt><dd>Two things. The run happening now, and every run that
+        happened. It does not set jobs up and has no form to fill in.</dd>
     </dl>
+  </section>
+
+  <section class="panel">
+    <h2>The two surfaces</h2>
+    <dl class="guide-list">
+      <dt>Run</dt><dd>Elapsed, cost, step, loss, gradient and checkpoints across the top;
+        the moon; the graphs; and a terminal carrying the steps as they go by with the
+        supervisor\'s decisions cut into them. It follows a run you started with
+        <span class="mono">mdt run</span>, and the only control is <b>Stop</b>.</dd>
+      <dt>Models</dt><dd>Every run this workspace has done, read back off its receipts.
+        Families, ancestry, a diff between any two runs, and for each one the checks, the
+        fingerprints and a button that re-derives the receipt.</dd>
+    </dl>
+    <p class="note">Everything about a run that is <i>over</i> lives in Models. The run
+    page is for the run that is happening.</p>
+  </section>
+
+  <section class="panel">
+    <h2>The moon</h2>
+    <p>It is the progress bar, the logo, and the one warning worth interrupting you for.
+    It turns red when the run leaves the envelope your config declared, and says which
+    threshold it crossed and by how much:</p>
+    <dl class="guide-list">
+      <dt>The loss stopped being a number</dt><dd>NaN or infinity.</dd>
+      <dt>The loss left its envelope</dt><dd>Above its own lowest value by more than
+        <span class="mono">requirements.max_loss_blowup_factor</span>.</dd>
+      <dt>The gradient spiked</dt><dd>Well past its own recent median, if your trainer
+        reports <span class="mono">grad_norm</span>.</dd>
+    </dl>
+    <p class="note">A moon that changed colour on a feeling would be a mood ring. All three
+    of those are numbers that were already in the config.</p>
   </section>
 
   <section class="panel">
@@ -163,9 +198,9 @@ check as carefully as what it could.</p>
       <dd>The diff between two runs says the data grew by 2,184 rows and the learning rate
         halved. It will not tell you which one caused the result.</dd>
       <dt>The receipt is the record</dt>
-      <dd>There is no second database. Every finished run writes a receipt fingerprinting the
-        data, config, code and environment, and every page here reads those back, so what you
-        see cannot drift from what happened.</dd>
+      <dd>There is no second database. Every finished run writes a receipt fingerprinting
+        the data, config, code and environment, and every page here reads those back, so
+        what you see cannot drift from what happened.</dd>
     </dl>
   </section>
 
@@ -181,18 +216,20 @@ check as carefully as what it could.</p>
     <p class="note">Point <span class="mono">train.trainer</span> at
     <span class="mono">module:Class</span> and mdt owns the rest: the step count, checkpoint
     cadence, resume after a crash, the budget, the telemetry and the receipt.</p>
-    <p>Anything after those five is a <b>capability</b>. Add
-    <span class="mono">evaluate</span> and your metrics appear on the dashboard and in the
-    receipt. Add <span class="mono">probe_step</span> and preflight measures whether your
-    batch size actually fits instead of assuming it. Leave one out and the check says what it
-    could not do, which is not the same as a pass.</p>
+    <p>Anything after those five is a <b>capability</b>. Return
+    <span class="mono">grad_norm</span> from a step and the moon can watch it. Add
+    <span class="mono">evaluate</span> and your metrics land on the record. Add
+    <span class="mono">probe_step</span> and preflight measures whether your batch size
+    actually fits instead of assuming it. Leave one out and the check says what it could
+    not do, which is not the same as a pass.</p>
   </section>
 
   <section class="panel">
     <h2>When a machine writes the job</h2>
-    <p>A config an agent imported does not run until a person approves it. Plan becomes a
-    review screen marked <span class="mono">NEEDS REVIEW</span>, showing who wrote it, what
-    they said, and the numbers worth a second pair of eyes.</p>
+    <p>A config an agent imported does not run until a person approves it. The run page
+    becomes a review screen marked <span class="mono">NEEDS REVIEW</span>, standing in
+    front of the button it is protecting, and showing who wrote it, what they said, and the
+    numbers worth a second pair of eyes.</p>
     <p>Approval binds to the exact bytes of the config. Change one number afterwards and it
     voids itself and names the field that moved. It is a record of what you read, not a
     security control.</p>
@@ -200,25 +237,27 @@ check as carefully as what it could.</p>
 
   <section class="panel">
     <h2>Where it runs</h2>
-    <p>mdt runs where you start it. To train on a provider, install it in the image and run it
-    there; there is no launch button and it holds no credentials.</p>
+    <p>mdt runs where you start it. To train on a provider, install it in the image and run
+    it there; there is no launch button and it holds no credentials.</p>
     <p>Declaring the target is what lets the gate be honest: when the run is going somewhere
     else, the disk and GPU readings describe <i>this</i> machine, so they report UNAVAILABLE
     instead of a pass. Run the gate on the target to actually check it.</p>
   </section>
 
   <section class="panel">
-    <h2>Models, families and diffs</h2>
-    <p>Every run is in the Models list, read back off its receipt. Declare
-    <span class="mono">lineage.family</span>, <span class="mono">version</span> and
-    <span class="mono">parent</span> and runs become a tree you can walk.</p>
+    <h2>Families, diffs and what a run was for</h2>
+    <p>Declare <span class="mono">lineage.family</span>,
+    <span class="mono">version</span> and <span class="mono">parent</span> and runs become a
+    tree you can walk. Add <span class="mono">purpose</span> and
+    <span class="mono">note</span> and each one says whether it was a probe, a smoke test or
+    the run that mattered.</p>
     <p>Any two runs can be compared: what changed in the data, the settings, the effective
-    batch, the metrics and the outcome. Lineage is declared and never guessed, because "this
-    run continues that one" is a statement about intent.</p>
+    batch, the metrics and the outcome. Lineage is declared and never guessed, because
+    "this run continues that one" is a statement about intent.</p>
   </section>
 </div>
 
 <div class="panel note">
-  <p><b>Nothing here leaves your machine</b> except a Hugging Face fetch you ask for by name.
-  The notices at the bottom of the page say exactly what that means.</p>
+  <p><b>Nothing here leaves your machine.</b> This app has no code that can reach the
+  network at all. The notices at the bottom of the page say exactly what that means.</p>
 </div>"""

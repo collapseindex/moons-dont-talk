@@ -8,7 +8,7 @@
 
 **Moons don't talk. Receipts do.**
 
-<sub>v0.21.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
+<sub>v0.22.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
 
 A training run is a launch. Almost nobody runs the preflight, and almost
 nobody keeps the flight recorder either.
@@ -150,69 +150,10 @@ mdt ui                      # http://127.0.0.1:8765
 mdt ui --dir ./myjob --port 9000
 ```
 
-The workspace keeps the five stages in view, with a compact navigation bar on
-small screens, a persistent Light / Dark / System appearance setting, and a
-workspace header that keeps the current job identifiable. The dataset screen
-separates choosing a local file, fetching from Hugging Face, and inspecting a
-path that already exists. Keyboard focus is visible, and reduced-motion settings
-are respected. Appearance is stored in this browser; it does not alter the job.
-
-Setup groups the model, training settings, where it runs, and the budget into
-separate sections.
-Every setting has an information button: hover, focus with the keyboard, or tap
-to read what it does. Advanced settings hold the seed, gradient accumulation,
-model revision, and custom parameters. Saving writes the config for review
-before moving to Preflight; it does not launch training.
-
-Preflight separates a quick static check from a real canary run. Training keeps
-the run controls, progress, and activity together, with a pixel moon companion
-that floats and blinks while training is active. Returning to the page reconnects
-to the running job. Reduced-motion preferences disable the animation. After
-brings the receipt, costs, checkpoints, and checks together for review.
-
-Pixel moons and stepped star animations carry through every workspace page,
-including the dataset drop zone and the model library. These decorations do not
-represent run progress. Reduced-motion settings turn off their movement.
-
-Each workflow has its own animated pixel scene: a scanning plan, a canary rocket,
-setup controls, a receipt, and a model shelf. The visible app brand is
-**moons dont talk**; package names and commands retain their existing spelling.
-
-### Where it runs
-
-Setup asks where the run will happen, because most runs do not happen on the
-machine you plan them on. **Compute** is `local`, `modal`, `runpod` or `other`,
-**Devices** is how many accelerators the run gets, **Rate** is what one of them
-costs per hour, and **Accelerator** is an optional label like `A100-40GB` that
-is recorded and never verified.
-
-```yaml
-train:
-  num_devices: 8          # multiplies projected cost and effective batch
-environment:
-  target: modal           # local | modal | runpod | other
-  device: "A100-40GB"     # optional label, recorded on the receipt
-```
-
-mdt does not launch anything remotely and this does not make it. To train on a
-provider, install mdt in the image and run `mdt run` there; see
-[On a rented GPU](#on-a-rented-gpu). What the declaration buys you is that the
-numbers are right and the gate says which machine it measured:
-
-- **`num_devices` is a multiplier twice over.** It scales the projected cost and
-  the effective batch size. Setup shows the count next to the number of GPUs
-  visible on this machine, and `env-device-count` fails when a local run
-  declares more than exist.
-- **`env-target` reports which machine the other checks read.** When the target
-  is not `local`, the disk, GPU and device checks measured your laptop and the
-  run is going somewhere else, so they are `UNAVAILABLE`, not `PASS`. A check
-  that could not run must never read as one that passed. Run the gate on the
-  target to actually check it.
-
-Saving folds these into the config that is already there. Setup shows a subset
-of what a job config can hold, and anything it has no field for, such as
-`max_seq_len`, `run.stall_factor` or an eval split, is carried through untouched.
-
+**Nothing is set up here.** An agent writes `mdt.yaml` and runs `mdt data`,
+`mdt gate` and `mdt run` in a terminal; this is opened when there is something
+to watch or something to look back at. There is no wizard, no form and no drop
+box. See [AGENTS.md](AGENTS.md).
 
 The browser does two things and nothing else:
 
@@ -222,6 +163,48 @@ The browser does two things and nothing else:
 | **Models** | every run this workspace has done, read back off its receipts, grouped into families, with a diff between any two. The checks, the receipt and **Verify** live here, because they are about a run that is over. |
 
 Plus a **Guide**, and a footer with Privacy, License and Terms.
+
+### The run page
+
+```
+ ELAPSED     COST      STEP        LOSS      GRADIENT   CHECKPOINTS
+ 24m 11s     $1.68     2,510/4,000 0.3412    1.24       8
+
+ [ moon ]    loss ────────╲____              gradient ──────────
+
+ step 2,508/4,000  epoch 2:118  loss 0.3441  grad_norm 1.19  2.1 it/s
+ step 2,509/4,000  epoch 2:119  loss 0.3427  grad_norm 1.22  2.1 it/s
+ [mdt] Checkpoint written at step 2,510
+ step 2,510/4,000  epoch 2:120  loss 0.3412  grad_norm 1.24  2.1 it/s
+
+ [ Stop the run ]
+```
+
+Six numbers, the moon, the graphs, and a terminal. **The terminal carries the
+supervisor's decisions cut into the step stream**, in order, the way a shell
+shows them, so a restart appears between the steps it happened between rather
+than in a second panel you have to join up by timestamp.
+
+**It follows a run it did not start.** `mdt run` goes in your terminal; the page
+tails the telemetry the trainer is writing and the decisions the supervisor is
+writing beside it. The one control is **Stop**, which leaves a file where the
+supervisor already looks, because a browser cannot signal a process it never
+launched.
+
+**The moon goes red when the run leaves its envelope**, and says which threshold
+it crossed and by how much: a loss that stopped being a number, a loss above its
+own minimum by more than `requirements.max_loss_blowup_factor`, or a gradient
+norm well past its own recent median. Those are numbers already in the config, so
+the moon measures rather than senses. A moon that changed colour on a feeling
+would be a mood ring.
+
+Everything about a run that is **over** lives in Models: the checks, the receipt,
+the fingerprints, the checkpoints and the button that re-derives all of it. The
+run page is for the run that is happening.
+
+**A config an agent wrote is inert until a person approves it.** The run page
+becomes a review screen marked `NEEDS REVIEW`, standing in front of the button it
+protects, showing who wrote it and the numbers worth a second pair of eyes.
 
 **Setting a job up is not in the browser.** There is no wizard, no form and no
 drop box: an agent writes `mdt.yaml`, runs `mdt data` and `mdt gate` in a
@@ -342,7 +325,7 @@ So a config that arrives from somewhere else is inert until a person approves it
 
 ```bash
 mdt import job/mdt.yaml --by "claude, session 4a1" --note "moondream lora, run 4"
-mdt ui            # stage 2 is now a review screen: what runs, on what, for how long, at what cost
+mdt ui            # the run page is now a review screen: what runs, on what, for how long, at what cost
 mdt approve       # or approve from the terminal, after it prints the same summary
 mdt run           # refuses until then, and says so
 ```
@@ -357,26 +340,22 @@ The review screen deliberately does not let you edit while approving. If the
 reviewer can change the numbers in the same motion as accepting them, the
 approval stops meaning "I read this".
 
-### The dataset stage, in detail
+### Looking at a dataset
 
-**Hugging Face.** Give a dataset id, pick a config and split, choose how many
-rows. It writes a local JSONL and everything after that treats it as what it is:
-a file on your machine. This is the one outbound request the app makes, and only
-when you ask for it by name.
+In the terminal, where the agent works:
 
-**The preview is read-only.** It shows the first rows, so an editor here could
-only ever reach the first rows, and saving that as the training set would look
-like cleaning a dataset while touching an arbitrary slice of one. That is the
-shape of mistake the rest of this tool exists to catch, so the editor was
-removed in v0.17.0. Fixing rows is a job for whatever produced the file; the
-battery is what judges all of it.
+```bash
+mdt data data/train.jsonl                 # rows, columns, class balance, the checks
+mdt data data/train.jsonl --battery       # and the full dinostomp battery
+mdt data --hf stanfordnlp/imdb --split test -n 500 --out data/imdb.jsonl
+```
 
-**The real checks.** mdt's own dataset checks are the cheap ones: rows, columns,
-parse errors, class balance. The hundred-check battery is
-[dinostomp](https://github.com/collapseindex/dinostomp)'s job and mdt does not
-reimplement any of it. It is an **optional import**: present, the button runs it
-and shows duplicates, leakage, conflicting keys and the rest; absent, the page
-says the battery did not run. It never reads as a pass.
+**mdt's own dataset checks are the cheap ones**: rows, columns, parse errors,
+class balance. The hundred-check battery is [dinostomp](https://github.com/collapseindex/dinostomp),
+a separate tool with its own corpus of planted defects. Installed, `--battery`
+runs it and shows duplicates, leakage, conflicting keys and the rest. Absent, the
+check reports UNAVAILABLE and names what would enable it. It never reads as a
+pass.
 
 dinostomp is **not on PyPI**, so install it from a checkout:
 
@@ -388,20 +367,25 @@ One trap worth knowing: an editable install keeps reporting whatever version it
 was installed at, so `importlib.metadata` can be several versions stale. mdt
 reads the version out of the source tree instead.
 
-**What the server promises**, stated precisely because "no network calls" was
-the old wording and an app cannot keep it:
+**`--hf` is the only thing in this project that talks to the internet.** It is a
+command you type, naming the dataset you want. It writes a local JSONL and
+everything after that treats it as what it is: a file on your machine.
 
-- it binds to `127.0.0.1` and nothing else,
-- it makes no outbound request unless you ask it to fetch a public dataset,
-- it depends on nothing beyond PyYAML, and
-- **nothing is uploaded**: a dataset is a path on your machine, read in place.
+### What the app promises
 
-A test asserts that every page contains no `http://`, no `https://` and no
-reference to a CDN, because that promise is the kind that breaks quietly.
+Stated precisely, because "no network calls" is the kind of promise that breaks
+quietly:
 
-Stage 2 writes a plain `mdt.yaml`, so the app and the command line are the same
-tool. Anything you can do in the browser you can do by editing the file, and
-`mdt gate` and `mdt run` behave identically either way.
+- `mdt ui` binds to `127.0.0.1` and nothing else,
+- **the served app has no code that can reach the network at all** (the Hugging
+  Face fetch lives in `mdt data`, not here),
+- no page carries an external stylesheet, script, font or image; the typeface is
+  embedded in the page,
+- the only thing it writes is the one-line file that asks a run to stop, and
+- it depends on nothing beyond PyYAML.
+
+Two tests hold that: one asserts no page contains `http://`, `https://` or a CDN
+reference, and one asserts nothing the server imports can open a connection.
 
 ## The dashboard
 
@@ -494,12 +478,17 @@ Python 3.10+. No network calls, ever. Nothing leaves the machine.
 ## Quick start
 
 ```bash
-python examples/make_data.py         # small synthetic dataset
-mdt gate -c examples/mdt.yaml        # gate the toy job, about 5 s
-mdt gate -c examples/mdt_hf.yaml     # gate a real Trainer job, about 40 s, CPU, no downloads
-mdt run  -c examples/mdt_trainer.yaml # gate and run 400 steps of a trainer, about 5 s, then open the dashboard
+python examples/make_data.py          # small synthetic dataset
+mdt data examples/data/train.jsonl    # rows, columns, class balance, the checks
+mdt gate -c examples/mdt.yaml         # gate the toy job, about 5 s
+mdt gate -c examples/mdt_hf.yaml      # gate a real Trainer job, about 40 s, CPU, no downloads
+mdt run  -c examples/mdt_trainer.yaml # gate and run 400 steps of a trainer, about 5 s
+mdt ui                                # watch it, in another terminal, while it runs
 mdt verify examples/runs/toy/mdt/<stamp>_receipt_mdt_xxxxxx.json
 ```
+
+`mdt run` and `mdt ui` are meant to be two terminals: the run goes in one, and
+the page in the other follows it. The page does not start runs.
 
 What it prints (trimmed):
 
@@ -543,7 +532,8 @@ the verdict no longer applies. Re-run the gate.
 | `mdt canary` | alias for `gate`; the canary is the gate | same |
 | `mdt run` | gate, then run the whole thing: resume on crash, stop on budget, dashboard, receipt | 0 finished, 1 did not |
 | `mdt dash <receipt>` | rebuild the HTML dashboard from a receipt | 0; 2 if the receipt is unreadable |
-| `mdt ui` | the five stages in a browser, on 127.0.0.1 | 0 |
+| `mdt data <file>` | rows, columns, class balance, the checks; `--battery` for dinostomp, `--hf` to fetch one | 0 pass, 1 fail |
+| `mdt ui` | the run and the model library in a browser, on 127.0.0.1 | 0 |
 | `mdt import <config>` | bring in a config somebody else wrote; it will need approval | 0; 2 if it will not load |
 | `mdt approve` | record that you read an imported config and agree to it | 0 approved, 1 declined |
 | `mdt verify <receipt>` | re-check a receipt against current data, config, code, environment | 0 VALID, 1 STALE, 2 INVALID or TAMPERED |
@@ -773,6 +763,9 @@ paths, hashes, and config values; treat them like logs.
 
 ## Docs
 
+- **[AGENTS.md](AGENTS.md)**: how a coding agent drives this. The loop, the exit
+  codes, why UNAVAILABLE is not a pass, the config keys that are wrong twice over,
+  and what never to do
 - **[docs/RESPEC.md](docs/RESPEC.md)**: where this is going. The app becomes the record of a
   model rather than the wizard that configures one, and agents bring it the work
 - **[FINDINGS.md](FINDINGS.md)**: what it found, in real training runs and in itself; permanent ids, nothing deleted

@@ -1,5 +1,27 @@
 # Changelog
 
+### v0.22.0 (2026-09-08)
+
+Documentation caught up with the app, and one of the corrections matters.
+
+- **The privacy notice was understating itself.** It named a Hugging Face fetch
+  as the one thing that leaves your machine. That moved to `mdt data --hf` when
+  the dataset page went, so the served app now has no code that can reach the
+  network at all. The notice says so, and a test asserts it by checking that
+  nothing the server imports can open a connection: the notice promises two
+  tests, so there are two tests.
+- The Guide describes the app that exists: who does what (agent, mdt, browser),
+  the two surfaces, the moon and the three thresholds it measures, the trainer
+  contract and its capabilities, approval, rented compute, and families.
+- The README's app section described a five-stage wizard. It now shows the run
+  page, including what the terminal looks like with the supervisor's decisions
+  cut into the step stream, and says plainly that nothing is set up in the
+  browser.
+- "The dataset stage, in detail" became "Looking at a dataset", which is
+  `mdt data`. The commands table gained it. The quick start shows the two
+  terminals: `mdt run` in one and `mdt ui` in the other.
+- [AGENTS.md](AGENTS.md) is in the docs list.
+
 ### v0.21.0 (2026-09-08)
 
 The run page becomes a ticker, two graphs and a terminal.

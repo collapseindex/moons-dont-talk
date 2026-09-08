@@ -118,14 +118,59 @@ def test_every_page_carries_the_footer_and_its_three_notices(app):
 
 
 def test_the_privacy_notice_only_claims_what_the_app_actually_does(app):
-    """The one outbound request is named, and the promise is one a test keeps."""
+    """Every claim in it is one a test keeps."""
     from moons_dont_talk.pages_guide import NOTICES
 
     _title, body = NOTICES["privacy"]
     assert "127.0.0.1" in body
-    assert "Hugging Face" in body, "the one exception has to be named, not implied"
     assert "no telemetry" in body.lower()
+    assert "Hugging Face" in body, (
+        "where the fetch went has to be said, not left for someone to wonder about"
+    )
 
     page = get(app, "/guide")
     for forbidden in ("http://", "https://", "//cdn"):
         assert forbidden not in page, f"the guide references {forbidden}"
+
+
+def test_nothing_the_served_app_imports_can_reach_the_network():
+    """The privacy notice says this, so it has to be true and stay true.
+
+    The app used to fetch datasets from Hugging Face and named that as its one
+    outbound request. The fetch moved to `mdt data --hf`, a command a person
+    types, so the served app now has no network path at all. Claiming less
+    privacy than the code has is a smaller sin than claiming more, but both are
+    the notice disagreeing with the program.
+    """
+    import inspect
+
+    from moons_dont_talk import attach, dashboard, pages_guide, pages_workflow
+    from moons_dont_talk import registry, theme, ui, ui_style
+
+    served = [ui, ui_style, pages_guide, pages_workflow, attach, registry,
+              dashboard, theme]
+    reaching = (
+        "urllib.request", "urllib.error", "urlopen", "urlretrieve",
+        "http.client", "httplib", "requests.", "import requests",
+        "socket.create_connection", "ftplib", "smtplib", "telnetlib",
+    )
+    offenders = []
+    for module in served:
+        source = inspect.getsource(module)
+        for needle in reaching:
+            if needle in source:
+                offenders.append(f"{module.__name__}: {needle}")
+    assert not offenders, (
+        "the served app can reach the network, and the privacy notice says it "
+        f"cannot: {offenders}"
+    )
+
+
+def test_the_privacy_notice_is_not_the_old_promise(app):
+    """It used to name a Hugging Face fetch as the one thing that leaves."""
+    from moons_dont_talk.pages_guide import NOTICES
+
+    _title, body = NOTICES["privacy"]
+    assert "<b>Nothing.</b>" in body, "the app makes no outbound request at all now"
+    assert "mdt data --hf" in body, "and it says where the fetch went"
+    assert "It is not in this app" in body
