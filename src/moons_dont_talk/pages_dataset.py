@@ -21,6 +21,7 @@ from __future__ import annotations
 
 
 import html
+from pathlib import Path
 
 from .pixel_art import pixel_scene
 
@@ -49,8 +50,15 @@ document.addEventListener('click', (ev) => {
   else if (act === 'grab') { ev.preventDefault(); grab(); }
   else if (act === 'battery') { ev.preventDefault(); battery(); }
   else if (act === 'save') { ev.preventDefault(); save(); }
-  else if (act === 'reset') { ev.preventDefault(); render(); }
+  else if (act === 'reset') { ev.preventDefault(); renderRows(); }
   else if (act === 'choose') { ev.preventDefault(); $('filepick').click(); }
+  else if (act === 'quality') { ev.preventDefault(); openSheet('quality'); }
+  else if (act === 'rows') { ev.preventDefault(); openSheet('rows'); }
+  else if (act === 'swap') { ev.preventDefault(); swap(); }
+});
+document.addEventListener('click', (ev) => {
+  const el = ev.target.closest('[data-sheet]');
+  if (el) { ev.preventDefault(); openSheet(el.dataset.sheet); }
 });
 document.addEventListener('change', (ev) => {
   const el = ev.target;
@@ -80,12 +88,11 @@ function showHf() {
 
 async function upload(files) {
   if (!files || !files.length) return;
-  const out = $('out');
   const f = files[0];
-  out.innerHTML = '<div class="panel">copying ' + esc(f.name) + ' into the working directory…</div>';
+  busy('copying ' + f.name + ' into the workspace…');
   const text = await f.text();
   const j = await post('/api/files/copy', {name: f.name, text: text});
-  if (!j.ok) { out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }
+  if (!j.ok) { busy(''); setCard(EMPTY_CARD); busy(j.error); return; }
   inspect(j.rel);
 }
 
@@ -109,43 +116,97 @@ async function splits() {
 
 async function grab() {
   const sel = $('hfsplit').value.split('|');
-  const out = $('out');
-  out.innerHTML = '<div class="panel">downloading…</div>';
+  busy('downloading…');
   const j = await post('/api/hf/fetch',
     {dataset: val('hfid'), config: sel[0], split: sel[1], n: +val('hfn')});
-  if (!j.ok) { out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }
+  if (!j.ok) { $('hfsplits').innerHTML = '<div class="err">' + esc(j.error) + '</div>';
+               busy(''); return; }
   $('hfpane').style.display = 'none';
   inspect(j.rel);
 }
 
 // ---- reading it
+// The square is the confirmation. It is rendered by the server that did the
+// counting, so the number on it is the number that was measured rather than a
+// second implementation of the same summary in JavaScript.
+function setCard(html) {
+  const card = $('data-card');
+  if (card && html) card.outerHTML = html;
+}
+
+function busy(message) {
+  const card = $('data-card');
+  if (card) {
+    const note = card.querySelector('.data-busy');
+    if (note) note.textContent = message;
+  }
+}
+
 async function inspect(path) {
   if (!path) return;
-  const out = $('out');
-  out.innerHTML = '<div class="panel">reading…</div>';
+  busy('reading…');
   const j = await post('/api/dataset', {path: path});
-  if (!j.ok) { out.innerHTML = '<div class="err">' + esc(j.error) + '</div>'; return; }
+  if (!j.ok) {
+    const card = $('data-card');
+    if (card) {
+      const note = card.querySelector('.data-busy');
+      if (note) note.innerHTML = '<span class="FAIL">' + esc(j.error) + '</span>';
+    }
+    return;
+  }
   LAST = j;
   EDITS = {delete: new Set(), set: {}};
-  render();
+  setCard(j.card);
+  renderQuality();
+  renderRows();
+}
+
+function swap() {
+  LAST = null;
+  setCard(EMPTY_CARD);
+}
+
+function openSheet(which) {
+  const sheet = $('datasheet');
+  if (!sheet || !LAST) return;
+  for (const panel of sheet.querySelectorAll('.sheet-panel'))
+    panel.hidden = (panel.id !== 'sheet-' + which);
+  for (const tab of sheet.querySelectorAll('[data-sheet]'))
+    tab.classList.toggle('on', tab.dataset.sheet === which);
+  if (typeof sheet.showModal === 'function') { if (!sheet.open) sheet.showModal(); }
+  else sheet.setAttribute('open', 'open');
 }
 
 function stat(k, v) {
   return '<div><label>' + k + '</label><div class="big" style="font-size:24px">' + v + '</div></div>';
 }
 
-function render() {
+// What the checks found, and the deeper battery if it is installed.
+function renderQuality() {
+  const j = LAST;
+  if (!j) return;
+  let h = '<h3>Quality</h3><p class="note mono">' + esc(j.path) + '</p>'
+    + '<h4>Quick checks</h4><table><tbody>';
+  for (const c of j.checks)
+    h += '<tr><td class="st ' + c.status + '"><span class="dot"></span>' + c.status
+      + '</td><td class="mono">' + esc(c.check) + '</td><td>' + esc(c.detail) + '</td></tr>';
+  h += '</tbody></table><h4>The full battery</h4><p>' + BATTERY + '</p>'
+    + '<div id="battery"></div>';
+  $('sheet-quality').innerHTML = h;
+}
+
+function renderRows() {
   const j = LAST;
   if (!j) return;
   EDITS = {delete: new Set(), set: {}};
-  let h = '<h2>What is in it</h2><div class="panel"><div class="row">'
+  let h = '<h3>Rows</h3><div class="panel"><div class="row">'
     + stat('Rows', j.rows_seen.toLocaleString() + (j.exact_count ? '' : '+'))
     + stat('Columns', j.columns.length)
     + stat('Size', (j.bytes / 1048576).toFixed(2) + ' MB') + '</div>'
     + '<p class="note mono">' + esc(j.path) + '</p></div>';
 
   if (j.distributions && j.distributions.length) {
-    h += '<h2>Classes</h2>';
+    h += '<h4>Classes</h4>';
     for (const d of j.distributions) {
       h += '<div class="panel"><div class="dist-h"><b>' + esc(d.column) + '</b>'
         + '<span class="note">' + d.distinct + ' distinct'
@@ -162,13 +223,7 @@ function render() {
     }
   }
 
-  h += '<h2>Quick checks</h2><div class="panel"><table><tbody>';
-  for (const c of j.checks)
-    h += '<tr><td class="st ' + c.status + '"><span class="dot"></span>' + c.status
-      + '</td><td class="mono">' + esc(c.check) + '</td><td>' + esc(c.detail) + '</td></tr>';
-  h += '</tbody></table><p style="margin:12px 0 0">' + BATTERY + '</p><div id="battery"></div></div>';
-
-  h += '<h2>First ' + j.preview.length + ' rows</h2>'
+  h += '<h4>First ' + j.preview.length + ' rows</h4>'
     + '<p class="lede">Change a value or tick a row to drop it. Saving writes a <b>new</b> file and '
     + 'leaves this one alone, because a receipt fingerprints the data behind a run.</p>'
     + '<div class="panel"><table class="edit"><thead><tr><th class="drop">drop</th><th>#</th>';
@@ -200,8 +255,7 @@ function render() {
     + '<button data-act="save">Save a new file</button>'
     + '<button class="ghost" data-act="reset">Discard edits</button></div>'
     + '<p class="note" id="editnote"></p></div>';
-  h += '<p><a href="/plan"><button>Next: the plan →</button></a></p>';
-  $('out').innerHTML = h;
+  $('sheet-rows').innerHTML = h;
 }
 
 function suggest(p) {
@@ -249,6 +303,9 @@ async function battery() {
   h += '</tbody></table><p class="note">' + shown + ' checks had something to say; '
     + (c['n/a'] || 0) + ' did not apply to this file.</p>';
   el.innerHTML = h;
+  // The square's own checks line says what has been run, so a battery that has
+  // been run has to show up there and not only in here.
+  setCard(j.card);
 }
 
 // ---- drag and drop, over the whole page
@@ -267,7 +324,7 @@ zone.addEventListener('drop', (ev) => {
 """
 
 
-def script(battery_html: str, autoload: str) -> str:
+def script(battery_html: str, autoload: str, empty_card: str = "") -> str:
     """The page script, with the two values the server decides.
 
     Wrapped, because separate `<script>` blocks on one page share one script
@@ -282,6 +339,7 @@ def script(battery_html: str, autoload: str) -> str:
     return (
         "(() => {\n"
         + "const BATTERY = " + _js_string(battery_html) + ";\n"
+        + "const EMPTY_CARD = " + _js_string(empty_card) + ";\n"
         + SCRIPT
         + (f"\ninspect({_js_string(autoload)});\n" if autoload else "")
         + "\n})();\n"
@@ -305,11 +363,15 @@ def data_card(dataset: dict, dino_ok: bool, dino_note: str) -> str:
     chosen is asking a question that has been answered.
     """
     if not dataset.get("ok"):
-        return ('<section class="setup-section setup-data setup-data-empty">'
+        return ('<section class="setup-section setup-data setup-data-empty" id="data-card">'
                 + _card_head("data", "Data", "What trains it.")
-                + INTAKE + "</section>")
+                + INTAKE + '<p class="note data-busy" role="status" aria-live="polite"></p>'
+                + "</section>")
 
-    path = html.escape(str(dataset.get("path", "")))
+    # The workspace-relative name, because the absolute path is mostly the part
+    # a person already knows and it pushes the number they came for off the row.
+    full = str(dataset.get("path", ""))
+    path = html.escape(dataset.get("rel") or Path(full).name or full)
     rows = dataset.get("rows_seen")
     exact = dataset.get("exact_count")
     columns = [str(c) for c in (dataset.get("columns") or [])]
@@ -320,6 +382,11 @@ def data_card(dataset: dict, dino_ok: bool, dino_note: str) -> str:
         counts[c.get("status", "NA")] = counts.get(c.get("status", "NA"), 0) + 1
     tally = ", ".join(f"{n} {status.lower()}" for status, n in sorted(counts.items())
                       if status in ("PASS", "WARN", "FAIL"))
+    # A battery that has run says so here. Reading "UNAVAILABLE" on a check that
+    # was performed is the same lie as reading PASS on one that was not.
+    dino = next((c for c in checks if c.get("check") == "dinostomp"), None)
+    if dino and dino.get("status") != "UNAVAILABLE":
+        tally += f" &middot; battery {html.escape(str(dino.get('detail', '')))}"
 
     # `distributions` puts the columns that look like labels first, so the first
     # one is the balance worth showing in a square.
@@ -334,17 +401,20 @@ def data_card(dataset: dict, dino_ok: bool, dino_note: str) -> str:
         balance = (f'<dd><span class="mono">{html.escape(str(d.get("column")))}</span> '
                    + shown + (f" &middot; {more} classes" if more > 3 else "") + "</dd>")
 
-    return ('<section class="setup-section setup-data">'
+    return ('<section class="setup-section setup-data" id="data-card">'
             + _card_head("data", "Data", "What trains it.")
             + '<dl class="data-facts">'
-            + f'<dt>file</dt><dd class="mono">{path}</dd>'
+            + f'<dt>file</dt><dd class="mono" title="{html.escape(full)}">{path}</dd>'
             + (f'<dt>rows</dt><dd>{rows:,}{"" if exact else " seen"}</dd>' if rows else "")
             + (f'<dt>columns</dt><dd>{html.escape(", ".join(columns))}</dd>' if columns else "")
             + (f"<dt>balance</dt>{balance}" if balance else "")
-            + (f'<dt>checks</dt><dd class="{worst}"><span class="dot"></span>{html.escape(tally)}</dd>'
+            + (f'<dt>checks</dt><dd class="{worst}"><span class="dot"></span>{tally}</dd>'
                if tally else "")
             + "</dl>"
-            + '<div class="data-actions"><a href="#dataset-detail">See the rows &darr;</a>'
+            + '<p class="note data-busy" role="status" aria-live="polite"></p>'
+            + '<div class="data-actions">'
+            + '<button data-act="quality">Quality check</button>'
+            + '<button class="ghost" data-act="rows">See the rows</button>'
             + '<button class="ghost" data-act="swap">Use different data</button></div>'
             + "</section>")
 
@@ -400,7 +470,18 @@ INTAKE = f"""
 #: Where the rows, the distribution, the checks and the editor land. It sits
 #: below the grid because it is the deepest surface in the app and does not fit
 #: in a square.
-DETAIL = '<div id="dataset-detail"><div id="out" aria-live="polite"></div></div>'
+DETAIL = """
+<dialog id="datasheet" class="notice sheet" aria-label="Dataset detail">
+  <div class="notice-in">
+    <nav class="sheet-tabs">
+      <button type="button" class="tab on" data-sheet="quality">Quality</button>
+      <button type="button" class="tab" data-sheet="rows">Rows</button>
+    </nav>
+    <div class="sheet-panel" id="sheet-quality"></div>
+    <div class="sheet-panel" id="sheet-rows" hidden></div>
+    <form method="dialog"><button class="ghost" value="close">Close</button></form>
+  </div>
+</dialog>"""
 
 
 

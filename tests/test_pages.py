@@ -243,7 +243,7 @@ def test_a_pages_scripts_all_run_together_in_one_scope(work):
     """
     program = r"""
 const vm = require('node:vm');
-const scripts = JSON.parse(process.argv[1]);
+const scripts = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8'));
 const el = () => new Proxy({dataset:{}, style:{}, classList:{add(){}, remove(){}},
   addEventListener(){}, querySelectorAll:()=>[], querySelector:()=>null,
   appendChild(){}, click(){}, focus(){}},
@@ -264,6 +264,70 @@ scripts.forEach((source, i) => {
 if (failures.length) { console.error(failures.join('\n')); process.exitCode = 1; }
 """
     for name, page in pages(work).items():
-        result = subprocess.run([NODE, "-e", program, json.dumps(scripts(page))],
-                                capture_output=True, text=True, timeout=60)
+        # through a file, not argv: a page's scripts are well past the length
+        # Windows allows on a command line
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as fh:
+            fh.write(json.dumps(scripts(page)))
+            payload = fh.name
+        try:
+            result = subprocess.run([NODE, "-e", program, payload],
+                                    capture_output=True, text=True, timeout=60)
+        finally:
+            Path(payload).unlink(missing_ok=True)
         assert result.returncode == 0, f"{name}:\n{result.stderr}"
+
+
+def test_the_data_square_answers_after_a_drop(work):
+    """The square is the confirmation, so the server has to render it.
+
+    It used to fill a region below the grid and leave the square still saying
+    "Drop a dataset here", so the only way to see that a drop had worked was to
+    change page and come back.
+    """
+    from moons_dont_talk import pages_dataset as pd
+
+    empty = pd.data_card({}, False, "not installed")
+    assert 'id="data-card"' in empty, "the script replaces it by id"
+    assert "Drop a dataset here" in empty
+
+    loaded = pd.data_card(
+        {"ok": True, "path": "/w/data/train.jsonl", "rel": "data/train.jsonl",
+         "rows_seen": 240, "exact_count": True, "columns": ["text", "label"],
+         "checks": [{"check": "rows-present", "status": "PASS"},
+                    {"check": "dinostomp", "status": "UNAVAILABLE"}]},
+        False, "not installed")
+
+    assert 'id="data-card"' in loaded
+    assert "Drop a dataset here" not in loaded, "an answered question stops being asked"
+    assert "240" in loaded and "data/train.jsonl" in loaded
+    for act in ("quality", "rows", "swap"):
+        assert f'data-act="{act}"' in loaded
+
+
+def test_running_the_battery_shows_up_on_the_square(work):
+    """A check that HAS run must not keep reading as one that did not."""
+    from moons_dont_talk import pages_dataset as pd
+
+    base = {"ok": True, "path": "/w/train.jsonl", "rel": "train.jsonl",
+            "rows_seen": 10, "columns": ["text"]}
+
+    before = pd.data_card({**base, "checks": [
+        {"check": "rows-present", "status": "PASS"},
+        {"check": "dinostomp", "status": "UNAVAILABLE"}]}, True, "ok")
+    assert "battery" not in before
+
+    after = pd.data_card({**base, "checks": [
+        {"check": "rows-present", "status": "PASS"},
+        {"check": "dinostomp", "status": "WARN", "detail": "98 checks: 0 fail, 2 warn"}]},
+        True, "ok")
+    assert "battery 98 checks: 0 fail, 2 warn" in after
+    assert 'class="WARN"' in after, "the line takes the colour of the loudest check"
+
+
+def test_the_dataset_detail_is_a_sheet_not_a_page_below_the_grid(work):
+    page = ui.page_plan(ui.Session(work_dir=work))
+
+    assert 'id="datasheet"' in page and "<dialog" in page
+    assert 'id="sheet-quality"' in page and 'id="sheet-rows"' in page
+    assert 'id="dataset-detail"' not in page, "the region under the grid is gone"

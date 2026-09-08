@@ -1,5 +1,28 @@
 # Changelog
 
+### v0.16.0 (2026-09-08)
+
+The Data square answers for itself, and the page under it goes away.
+
+- **Fixed: dropping a file gave no confirmation.** The square kept saying "Drop
+  a dataset here" while the detail filled a region below the grid, so the only
+  way to see that a drop had worked was to change page and come back. Both
+  `/api/dataset` and `/api/dataset/stomp` return the rendered square now, so the
+  confirmation comes from whatever counted the rows rather than from a second
+  implementation of the same summary in JavaScript.
+- The region below the grid is gone. The detail lives in a sheet the square
+  opens, with two panels: **Quality** (the quick checks and the dinostomp
+  battery) and **Rows** (the class distribution, the preview and the row
+  editor). The square's buttons are **Quality check**, **See the rows** and
+  **Use different data**.
+- **Running the battery updates the square.** Its verdict replaces the
+  `dinostomp` check, which reports UNAVAILABLE until it has run, so the checks
+  line goes from `6 pass` to `7 pass · battery 98 checks: 0 fail, 0 warn, 16
+  pass, 82 n/a`. A check that has run must not keep reading as one that did not.
+- The square shows the workspace-relative name with the full path on hover,
+  because an absolute path is mostly the part you already know and it pushed the
+  number you came for off the row.
+
 ### v0.15.0 (2026-09-08)
 
 Data and Plan become one category, and the app grows a Guide and a footer.

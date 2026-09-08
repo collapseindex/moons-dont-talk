@@ -604,6 +604,21 @@ dialog.notice::backdrop { background:#0009; }
 .notice-body code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12.5px;
   background:var(--sky); padding:1px 5px; border-radius:4px; }
 .notice-in form { margin-top:24px; }
+/* The dataset sheet: the same dialog, wider, because a row editor needs room. */
+dialog.sheet { max-width:min(1040px,94vw); }
+.sheet-tabs { display:flex; gap:6px; margin-bottom:22px; }
+.sheet-tabs .tab { background:transparent; color:var(--ink2); border:1px solid var(--rule);
+  padding:7px 16px; font-size:13px; border-radius:6px; cursor:pointer; }
+.sheet-tabs .tab.on { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+.sheet-panel h3 { font-family:Fredoka,ui-rounded,sans-serif; font-size:22px; margin:0 0 4px;
+  letter-spacing:-.03em; }
+.sheet-panel h4 { font-size:12px; text-transform:uppercase; letter-spacing:.07em;
+  color:var(--ink2); margin:26px 0 8px; }
+.sheet-panel > .panel:first-of-type { margin-top:14px; }
+.data-busy { margin:14px 0 0; min-height:1.2em; }
+.data-busy:empty { display:none; }
+.data-actions { flex-wrap:wrap; }
+.data-actions button { padding:9px 15px; font-size:13px; }
 /* The Guide. */
 .guide-grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:20px; }
 .guide-grid .panel { margin:0; padding:26px; border-radius:14px; }

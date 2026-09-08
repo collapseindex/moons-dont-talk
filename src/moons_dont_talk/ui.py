@@ -691,7 +691,8 @@ function esc(x) {{ return String(x).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'
                if dino_ok else f'<span class="note">{html.escape(dino_note)}</span>')
     return layout("plan", body
                   + "<script>" + HELP_SCRIPT + "</script>"
-                  + f"<script>{pd.script(battery, autoload)}</script>", s)
+                  + f"<script>{pd.script(battery, autoload, pd.data_card({}, dino_ok, dino_note))}</script>",
+                  s)
 
 
 #: Every phase a finding can carry, in the order the gate works through them.
@@ -1564,7 +1565,7 @@ class Handler(BaseHTTPRequestHandler):
                 if info.get("ok"):
                     info["checks"] = quick_checks(info, p)
                     s.dataset = info
-                return self.json_out(info)
+                return self.json_out({**info, "card": self.data_card(s)})
 
             if path == "/api/files/copy":
                 body = self.read_json()
@@ -1603,7 +1604,11 @@ class Handler(BaseHTTPRequestHandler):
                 p = self._resolve(s, str(self.read_json().get("path", "")))
                 if p is None:
                     return self.json_out({"ok": False, "error": "no such file"}, 400)
-                return self.json_out(stomp(p))
+                result = stomp(p)
+                if result.get("ok") and s.dataset.get("path"):
+                    s.dataset["stomp"] = result
+                    self.fold_battery(s, result)
+                return self.json_out({**result, "card": self.data_card(s)})
 
             if path == "/api/dataset/edit":
                 body = self.read_json()
@@ -1679,6 +1684,33 @@ class Handler(BaseHTTPRequestHandler):
         self.json_out({"ok": False, "error": "no such route"}, 404)
 
     # ---- actions
+    def data_card(self, s: "Session") -> str:
+        """The Data square, rendered here rather than rebuilt in JavaScript.
+
+        The square is the confirmation that a drop worked, so it has to come
+        from whatever just counted the rows. Building it a second time in the
+        browser is two implementations of one summary, and they drift."""
+        from . import pages_dataset as pd
+
+        ok, note = dinostomp_available()
+        return pd.data_card(s.dataset, ok, note)
+
+    def fold_battery(self, s: "Session", result: dict[str, Any]) -> None:
+        """Put the battery's verdict where the checks live.
+
+        Before this, running it filled a panel and the square still said the
+        battery was UNAVAILABLE, which is the state the check reports when it
+        has not run. A check that HAS run must not read as one that did not.
+        """
+        counts = result.get("counts") or {}
+        fails, warns = int(counts.get("fail", 0)), int(counts.get("warn", 0))
+        status = "FAIL" if fails else ("WARN" if warns else "PASS")
+        total = int(result.get("total") or 0)
+        detail = (f"{total} checks: {fails} fail, {warns} warn, "
+                  f"{int(counts.get('pass', 0))} pass, {int(counts.get('n/a', 0))} n/a")
+        checks = [c for c in (s.dataset.get("checks") or []) if c.get("check") != "dinostomp"]
+        checks.append({"check": "dinostomp", "status": status, "detail": detail})
+        s.dataset["checks"] = checks
     def copy_in(self, s: Session, name: str, text: str) -> dict[str, Any]:
         """Take a dropped or chosen file into the working directory.
 
