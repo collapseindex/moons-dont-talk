@@ -27,7 +27,6 @@ from .pixel_art import pixel_scene
 
 SCRIPT = r"""
 let LAST = null;
-let EDITS = {delete: new Set(), set: {}};
 
 const $ = (id) => document.getElementById(id);
 const esc = (x) => String(x).replace(/[&<>"']/g, c =>
@@ -49,8 +48,6 @@ document.addEventListener('click', (ev) => {
   else if (act === 'splits') { ev.preventDefault(); splits(); }
   else if (act === 'grab') { ev.preventDefault(); grab(); }
   else if (act === 'battery') { ev.preventDefault(); battery(); }
-  else if (act === 'save') { ev.preventDefault(); save(); }
-  else if (act === 'reset') { ev.preventDefault(); renderRows(); }
   else if (act === 'choose') { ev.preventDefault(); $('filepick').click(); }
   else if (act === 'quality') { ev.preventDefault(); openSheet('quality'); }
   else if (act === 'rows') { ev.preventDefault(); openSheet('rows'); }
@@ -61,23 +58,7 @@ document.addEventListener('click', (ev) => {
   if (el) { ev.preventDefault(); openSheet(el.dataset.sheet); }
 });
 document.addEventListener('change', (ev) => {
-  const el = ev.target;
-  if (el.dataset.act === 'drop') {
-    const i = +el.dataset.row;
-    if (el.checked) EDITS.delete.add(i); else EDITS.delete.delete(i);
-    const tr = $('r' + i); if (tr) tr.style.opacity = el.checked ? '.35' : '1';
-    touched();
-  } else if (el.id === 'filepick') {
-    upload(el.files);
-  }
-});
-document.addEventListener('input', (ev) => {
-  const el = ev.target;
-  if (el.dataset.act !== 'cell') return;
-  const i = +el.dataset.row;
-  EDITS.set[i] = EDITS.set[i] || {};
-  EDITS.set[i][el.dataset.col] = el.value;
-  touched();
+  if (ev.target.id === 'filepick') upload(ev.target.files);
 });
 
 function showHf() {
@@ -155,7 +136,6 @@ async function inspect(path) {
     return;
   }
   LAST = j;
-  EDITS = {delete: new Set(), set: {}};
   setCard(j.card);
   renderQuality();
   renderRows();
@@ -198,7 +178,6 @@ function renderQuality() {
 function renderRows() {
   const j = LAST;
   if (!j) return;
-  EDITS = {delete: new Set(), set: {}};
   let h = '<h3>Rows</h3><div class="panel"><div class="row">'
     + stat('Rows', j.rows_seen.toLocaleString() + (j.exact_count ? '' : '+'))
     + stat('Columns', j.columns.length)
@@ -223,65 +202,33 @@ function renderRows() {
     }
   }
 
+  // Read-only. The preview is the first rows, so editing here could only ever
+  // reach the first rows, and saving that as the training set would look like
+  // cleaning a dataset while touching an arbitrary slice of one.
   h += '<h4>First ' + j.preview.length + ' rows</h4>'
-    + '<p class="lede">Change a value or tick a row to drop it. Saving writes a <b>new</b> file and '
-    + 'leaves this one alone, because a receipt fingerprints the data behind a run.</p>'
-    + '<div class="panel"><table class="edit"><thead><tr><th class="drop">drop</th><th>#</th>';
+    + '<p class="note">A look at the shape, not the whole file. '
+    + 'The battery under Quality is what judges all of it.</p>'
+    + '<div class="panel"><table class="preview"><thead><tr><th>#</th>';
   for (const c of j.columns) h += '<th>' + esc(c) + '</th>';
   h += '</tr></thead><tbody>';
   for (let i = 0; i < j.preview.length; i++) {
     const row = j.preview[i];
-    h += '<tr id="r' + i + '"><td class="drop">'
-      + '<input type="checkbox" data-act="drop" data-row="' + i + '"></td>'
-      + '<td class="note">' + i + '</td>';
+    h += '<tr><td class="note">' + i + '</td>';
     for (const c of j.columns) {
       let v = row[c];
       if (v === undefined) v = '';
-      if (typeof v === 'object' && v !== null)
-        h += '<td class="mono note" title="nested value, not editable here">'
-          + esc(JSON.stringify(v).slice(0, 80)) + '</td>';
-      else
-        h += '<td><input class="cell" data-act="cell" data-row="' + i + '" data-col="' + esc(c)
-          + '" value="' + esc(String(v)) + '"></td>';
+      if (typeof v === 'object' && v !== null) v = JSON.stringify(v).slice(0, 80);
+      h += '<td class="cellv" title="' + esc(String(v)) + '">' + esc(String(v)) + '</td>';
     }
     h += '</tr>';
   }
   h += '</tbody></table></div>';
 
-  h += '<div class="panel" id="savebar" style="display:none">'
-    + '<div class="row" style="grid-template-columns:1fr auto auto;align-items:end">'
-    + '<div><label for="dest">Save the edited copy as</label>'
-    + '<input id="dest" value="' + esc(suggest(j.path)) + '"></div>'
-    + '<button data-act="save">Save a new file</button>'
-    + '<button class="ghost" data-act="reset">Discard edits</button></div>'
-    + '<p class="note" id="editnote"></p></div>';
   $('sheet-rows').innerHTML = h;
 }
 
-function suggest(p) {
-  const name = p.split(/[\\/]/).pop();
-  const dot = name.lastIndexOf('.');
-  return (dot > 0 ? name.slice(0, dot) : name) + '.edited' + (dot > 0 ? name.slice(dot) : '');
-}
 
-function touched() {
-  const n = EDITS.delete.size, m = Object.keys(EDITS.set).length;
-  $('savebar').style.display = (n || m) ? 'block' : 'none';
-  $('editnote').textContent = n + ' row(s) dropped, ' + m + ' row(s) changed. '
-    + 'The original file is not modified.';
-}
 
-async function save() {
-  const j = await post('/api/dataset/edit', {
-    source: LAST.path, dest: val('dest'),
-    edits: {delete: [...EDITS.delete], set: EDITS.set}
-  });
-  const note = $('editnote');
-  if (!j.ok) { note.innerHTML = '<span class="FAIL">' + esc(j.error) + '</span>'; return; }
-  note.innerHTML = 'wrote <span class="mono">' + esc(j.path) + '</span>: ' + j.kept
-    + ' kept, ' + j.removed + ' dropped, ' + j.changed + ' changed. Loading it…';
-  setTimeout(() => inspect(j.rel), 300);
-}
 
 async function battery() {
   const el = $('battery');

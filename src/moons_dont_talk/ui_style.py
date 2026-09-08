@@ -79,12 +79,8 @@ td.mono, .mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospac
 .tab { background:transparent; color:var(--ink2); border:1px solid var(--rule);
        padding:7px 14px; font-size:13px; }
 .tab.on { background:var(--accent); color:var(--bg); border-color:var(--accent); }
-table.edit td, table.edit th { white-space:nowrap; }
-table.edit td.drop, table.edit th.drop { width:44px; text-align:center; }
-input.cell { padding:4px 6px; font-size:12.5px; min-width:90px; max-width:280px;
-             border:1px solid transparent; background:transparent; }
-input.cell:hover { border-color:var(--rule); }
-input.cell:focus { border-color:var(--accent); background:var(--bg); }
+table.preview td, table.preview th { white-space:nowrap; }
+table.preview td.cellv { max-width:320px; overflow:hidden; text-overflow:ellipsis; }
 table.models td { vertical-align:middle; }
 tr.click { cursor:pointer; }
 tr.click:hover td { background:var(--accent-soft); }
@@ -154,7 +150,7 @@ main h3 { font-size:15px; font-weight:600; }
 table { line-height:1.5; }
 tbody tr:last-child td { border-bottom:0; }
 td:not(.mono):not(.st):not(.num) { white-space:normal; overflow-wrap:anywhere; }
-table.edit td { white-space:nowrap; }
+table.preview td { white-space:nowrap; }
 .panel > h2:first-child { margin-top:0; }
 .panel .row:last-child { margin-bottom:0; }
 .panel:has(> table) { padding:12px; }

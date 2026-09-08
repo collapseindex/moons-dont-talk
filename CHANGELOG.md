@@ -1,5 +1,18 @@
 # Changelog
 
+### v0.17.0 (2026-09-08)
+
+- **Removed the row editor.** It only ever reached the preview, so on a 41,669
+  row file you could edit the first ten and save the result as your training
+  data. That is not cleaning a dataset, it is editing an arbitrary slice of one
+  while looking like cleaning, which is the shape of mistake the rest of this
+  tool exists to catch. Gone with it: `POST /api/dataset/edit`,
+  `data.apply_edits`, and the drop and cell controls.
+- The preview stays and is read-only. Seeing the first rows answers "is this
+  the shape I think it is", which was always the useful half, and the panel now
+  says so: a look at the shape, not the whole file. The battery under Quality
+  is what judges all of it.
+
 ### v0.16.0 (2026-09-08)
 
 The Data square answers for itself, and the page under it goes away.

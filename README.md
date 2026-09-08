@@ -8,7 +8,7 @@
 
 **Moons don't talk. Receipts do.**
 
-<sub>v0.16.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
+<sub>v0.17.0 · Apache-2.0 · [what it found](FINDINGS.md) · [changelog](CHANGELOG.md) · [citation](CITATION.cff)</sub>
 
 A training run is a launch. Almost nobody runs the preflight, and almost
 nobody keeps the flight recorder either.
@@ -221,7 +221,7 @@ elsewhere, so what they want is the record. See [docs/RESPEC.md](docs/RESPEC.md)
 
 | category | what it holds |
 |---|---|
-| **Plan** | the whole job in four squares: **Data** (the file or the Hugging Face pull, the rows, the columns, the class balance, with the row editor and the dinostomp battery below the grid), **Model**, **Training** and **Machine**. Becomes a **review screen** marked `NEEDS REVIEW` when somebody else wrote the config |
+| **Plan** | the whole job in four squares: **Data** (the file or the Hugging Face pull, the rows, the columns, the class balance, with the preview and the dinostomp battery in a sheet the square opens), **Model**, **Training** and **Machine**. Becomes a **review screen** marked `NEEDS REVIEW` when somebody else wrote the config |
 | **Preflight** | what was proved, and what could not be: the quick pass, or the full gate that launches your trainer for real steps, proves the checkpoint restores in a fresh process, and measures what fits |
 | **Run** | what happened, as it happens: the moon, the loss curve, gradient norm, the checkpoints as they land, the [timeline](#the-timeline), and a stop button |
 | **Result** | whether it actually worked: what it cost, the checkpoints on disk, every check, and a button that re-derives the receipt |
@@ -381,12 +381,12 @@ rows. It writes a local JSONL and everything after that treats it as what it is:
 a file on your machine. This is the one outbound request the app makes, and only
 when you ask for it by name.
 
-**Editing.** Change a value or tick a row to drop it, then save. **The edit
-writes a new file and leaves the original alone.** That is not politeness: a
-receipt fingerprints the data behind a run, so rewriting a file in place would
-leave finished receipts describing a dataset that no longer exists, with nothing
-saying so. A row that does not parse is copied through untouched rather than
-quietly lost.
+**The preview is read-only.** It shows the first rows, so an editor here could
+only ever reach the first rows, and saving that as the training set would look
+like cleaning a dataset while touching an arbitrary slice of one. That is the
+shape of mistake the rest of this tool exists to catch, so the editor was
+removed in v0.17.0. Fixing rows is a job for whatever produced the file; the
+battery is what judges all of it.
 
 **The real checks.** mdt's own dataset checks are the cheap ones: rows, columns,
 parse errors, class balance. The hundred-check battery is

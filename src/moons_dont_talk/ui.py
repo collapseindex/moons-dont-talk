@@ -42,7 +42,7 @@ from .pages_guide import FOOTER_SCRIPT, footer
 from .pages_setup import HELP_SCRIPT, setup_form
 from .pages_workflow import AFTER_EMPTY, PREFLIGHT_INTRO, TRAINING_INTRO, TRAINING_SCRIPT
 from .approval import APPROVED, approve, status as approval_status, summarise
-from .data import apply_edits, dinostomp_available, hf_fetch, hf_splits, stomp
+from .data import dinostomp_available, hf_fetch, hf_splits, stomp
 from .theme import base_css, moon_svg, stars
 
 HOST = "127.0.0.1"
@@ -1609,27 +1609,6 @@ class Handler(BaseHTTPRequestHandler):
                     s.dataset["stomp"] = result
                     self.fold_battery(s, result)
                 return self.json_out({**result, "card": self.data_card(s)})
-
-            if path == "/api/dataset/edit":
-                body = self.read_json()
-                src = self._resolve(s, str(body.get("source", "")))
-                if src is None:
-                    return self.json_out({"ok": False, "error": "no such source file"}, 400)
-                raw_dest = str(body.get("dest", "")).strip()
-                if not raw_dest:
-                    return self.json_out({"ok": False, "error": "give the new file a name"}, 400)
-                dest = Path(raw_dest)
-                if not dest.is_absolute():
-                    dest = src.parent / dest
-                res = apply_edits(src, body.get("edits") or {}, dest)
-                if res.get("ok"):
-                    try:
-                        # forward slashes: the page puts this straight into the
-                        # path box, and a backslash there is a JS escape
-                        res["rel"] = str(Path(res["path"]).relative_to(s.work_dir)).replace(chr(92), "/")
-                    except ValueError:
-                        res["rel"] = res["path"]
-                return self.json_out(res)
 
             if path == "/api/config":
                 body = self.read_json()

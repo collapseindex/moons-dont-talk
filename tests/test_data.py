@@ -35,67 +35,6 @@ needs_net = pytest.mark.skipif(not network(), reason="no network")
 
 
 # ---------------------------------------------------------------- editing
-def test_an_edit_writes_a_new_file_and_leaves_the_original_alone(tmp_path):
-    """The rule the whole feature rests on. A receipt fingerprints the data
-    behind a run, so rewriting a file in place would leave finished receipts
-    describing a dataset that no longer exists."""
-    src = rows_file(tmp_path / "train.jsonl")
-    before = src.read_bytes()
-
-    res = data.apply_edits(src, {"delete": [0, 1, 2], "set": {"5": {"label": "z"}}},
-                           tmp_path / "train.edited.jsonl")
-
-    assert res["ok"], res
-    assert res["kept"] == 57 and res["removed"] == 3 and res["changed"] == 1
-    assert src.read_bytes() == before, "the source must be byte-identical afterwards"
-
-    out = [json.loads(l) for l in (tmp_path / "train.edited.jsonl").read_text(
-        encoding="utf-8").splitlines()]
-    assert len(out) == 57
-    assert out[0]["id"] == "r3", "the first three rows were dropped"
-    assert next(r for r in out if r["id"] == "r5")["label"] == "z"
-
-
-def test_editing_onto_the_source_is_refused(tmp_path):
-    src = rows_file(tmp_path / "train.jsonl")
-    res = data.apply_edits(src, {"delete": [0]}, src)
-    assert res["ok"] is False
-    assert "different name" in res["error"]
-
-
-def test_an_edit_with_nothing_in_it_is_refused(tmp_path):
-    src = rows_file(tmp_path / "train.jsonl")
-    res = data.apply_edits(src, {"delete": [], "set": {}}, tmp_path / "out.jsonl")
-    assert res["ok"] is False and "nothing to change" in res["error"]
-
-
-def test_a_row_that_does_not_parse_is_copied_through_not_dropped(tmp_path):
-    """Silently losing a malformed row while editing a different one would be a
-    quiet data loss, which is the exact failure this project exists to catch."""
-    src = tmp_path / "mixed.jsonl"
-    src.write_text('{"a": 1}\n{"a": broken\n{"a": 3}\n', encoding="utf-8")
-
-    res = data.apply_edits(src, {"set": {"0": {"a": 99}}}, tmp_path / "out.jsonl")
-
-    assert res["ok"] and res["kept"] == 3
-    lines = (tmp_path / "out.jsonl").read_text(encoding="utf-8").splitlines()
-    assert json.loads(lines[0])["a"] == 99
-    assert lines[1] == '{"a": broken', "the unparseable row survives untouched"
-
-
-def test_csv_edits_keep_the_header_and_the_columns(tmp_path):
-    src = tmp_path / "t.csv"
-    src.write_text("id,label\nr0,a\nr1,b\nr2,a\n", encoding="utf-8")
-
-    res = data.apply_edits(src, {"delete": [1], "set": {"0": {"label": "z"}}},
-                           tmp_path / "t.edited.csv")
-
-    assert res["ok"] and res["kept"] == 2 and res["removed"] == 1
-    text = (tmp_path / "t.edited.csv").read_text(encoding="utf-8")
-    assert text.splitlines()[0] == "id,label"
-    assert "r0,z" in text and "r1,b" not in text
-
-
 # ---------------------------------------------------------------- dinostomp
 def test_the_dinostomp_bridge_reports_whether_it_can_run():
     available, note = data.dinostomp_available()
