@@ -630,3 +630,9 @@ dialog.sheet { max-width:min(1040px,94vw); }
   .site-foot { margin-top:44px; }
 }
 """
+
+# The loss chart, from the module that draws it. One definition, so the picture
+# during the run and the picture in the receipt cannot style differently.
+from .dashboard import CHART_CSS  # noqa: E402
+
+APP_CSS += CHART_CSS

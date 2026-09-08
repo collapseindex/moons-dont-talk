@@ -13,7 +13,7 @@ authors:
     alias: collapseindex
 repository-code: "https://github.com/collapseindex/moons-dont-talk"
 license: Apache-2.0
-version: 0.17.0
+version: 0.18.0
 date-released: "2026-09-08"
 keywords:
   - machine learning

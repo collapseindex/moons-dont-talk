@@ -73,6 +73,8 @@ land, and every decision the supervisor made along the way.</p>
 </div>
 <div class="training-controls">
   <button id="go" data-fn="start">Start the run <span aria-hidden="true">→</span></button>
+  <a id="review" class="workflow-link" href="/result" hidden>Review the run
+    <span aria-hidden="true">→</span></a>
   <button id="stop" class="ghost" data-fn="halt" disabled>Stop run</button>
   <span class="note" id="hint" role="status">The gate runs again first.</span>
 </div>
@@ -120,6 +122,7 @@ TRAINING_SCRIPT = r"""
   }
   window.start = async () => {
     el('go').disabled = true;
+    el('review').hidden = true;
     el('hint').textContent = 'Starting the gate…';
     el('run-next').innerHTML = '';
     stopping = false;
@@ -155,6 +158,11 @@ TRAINING_SCRIPT = r"""
       if (j.events) el('events').innerHTML = j.events;
       el('go').disabled = j.running;
       el('stop').disabled = !j.running || stopping;
+      // A finished run's next action is reading it, not starting another one
+      // on top of it, so the two swap rather than sitting side by side.
+      const ended = !j.running && !!j.done;
+      el('go').hidden = ended;
+      el('review').hidden = !ended;
       if (j.running) {
         scene('running', 'IN ORBIT', 'Working on the next small step.');
         el('hint').textContent = stopping ? 'Stop requested. Waiting for the run to stop…' : 'Run active. Following the gate and trainer.';
@@ -162,7 +170,7 @@ TRAINING_SCRIPT = r"""
       } else if (j.done) {
         scene('done', 'RUN ENDED', 'The record is ready to inspect.');
         el('hint').textContent = j.error ? 'Failed: ' + j.error : 'Run ended. Check the receipt for the outcome.';
-        el('run-next').innerHTML = '<p><a class="workflow-link" href="/result">Review the run →</a></p>';
+        el('run-next').innerHTML = '';
       } else {
         scene('idle', 'STANDING BY', 'One small run. Every step on the record.');
         el('hint').textContent = 'The gate runs again first.';

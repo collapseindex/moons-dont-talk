@@ -331,3 +331,39 @@ def test_the_dataset_detail_is_a_sheet_not_a_page_below_the_grid(work):
     assert 'id="datasheet"' in page and "<dialog" in page
     assert 'id="sheet-quality"' in page and 'id="sheet-rows"' in page
     assert 'id="dataset-detail"' not in page, "the region under the grid is gone"
+
+
+def test_the_loss_chart_is_styled_wherever_it_is_drawn(work):
+    """SVG has no useful defaults, so an unstyled chart is a black blob.
+
+    `.area` and `.hit` fill solid black without rules, and `.line` needs
+    `fill:none` to be a line at all. The rules existed and lived in the
+    dashboard's own stylesheet, which the app never included, so the page a
+    person watches during the run drew the chart in browser defaults.
+    """
+    from moons_dont_talk.dashboard import CHART_CSS
+    from moons_dont_talk.ui_style import APP_CSS
+
+    for rule in (".chart .area", ".chart .line", ".chart .hit", ".chart .grid"):
+        assert rule in CHART_CSS, rule
+        assert rule in APP_CSS, f"the app is missing {rule}"
+
+    assert "fill:transparent" in CHART_CSS, "the hover targets must not paint"
+    assert "fill:none" in CHART_CSS, "the line must not fill"
+
+    page = ui.page_run(ui.Session(work_dir=work))
+    css = "\n".join(styles(page))
+    assert ".chart .hit" in css, "and it has to reach the page, not just the module"
+
+
+def test_the_app_does_not_replay_the_chart_reveal_on_every_poll(work):
+    """The run page redraws the chart every poll, so an entry animation there
+    would restart a few times a second. The dashboard is opened once and keeps
+    it."""
+    from moons_dont_talk.dashboard import CHART_ANIMATION, CHART_CSS
+
+    assert "@keyframes draw" in CHART_ANIMATION
+    assert "@keyframes draw" not in CHART_CSS
+
+    page = ui.page_run(ui.Session(work_dir=work))
+    assert "@keyframes draw" not in "\n".join(styles(page))

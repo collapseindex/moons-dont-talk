@@ -66,7 +66,10 @@ async function next(value) {
   assert.equal(nodes['moon-scene'].dataset.state,'done');
   assert.equal(timers.size,0);
   assert.equal(nodes.go.disabled,false);
-  assert.ok(nodes['run-next'].innerHTML.includes('/result'));
+  // The button that starts a run becomes the link that reads it: the next
+  // action after a finished run is not starting another one on top of it.
+  assert.equal(nodes.go.hidden, true);
+  assert.equal(nodes.review.hidden, false);
   // Refused launches remain actionable and never animate as successful starts.
   responses.push({ok:false,error:'No config'});
   await context.start();
@@ -76,6 +79,8 @@ async function next(value) {
   responses.push({ok:true}, status({running:true}));
   await context.start();
   assert.equal(nodes['moon-scene'].dataset.state,'running');
+  assert.equal(nodes.go.hidden, false, 'starting again brings the start button back');
+  assert.equal(nodes.review.hidden, true);
   assert.equal(timers.size,1);
   await next(status({done:true,error:'trainer crashed'}));
   assert.equal(nodes['moon-scene'].dataset.state,'done');

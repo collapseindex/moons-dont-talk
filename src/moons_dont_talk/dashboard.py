@@ -29,7 +29,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 MAX_POINTS = 1500
 CHART_W, CHART_H = 900, 260
-PAD_L, PAD_R, PAD_T, PAD_B = 56, 16, 16, 30
+PAD_L, PAD_R, PAD_T, PAD_B = 56, 30, 16, 30
 
 STATUS_CLASS = {PASS: "pass", WARN: "warn", FAIL: "fail", NA: "na", UNAVAILABLE: "unav"}
 PHASE_TITLE = {
@@ -70,6 +70,64 @@ def _fmt_dur(seconds: float) -> str:
     if m:
         return f"{m}m {s:02d}s"
     return f"{s}s"
+
+
+#: How the loss chart is drawn, in one place.
+#:
+#: SVG has no useful defaults: an unstyled `.area` and `.line` fill solid black
+#: and the invisible hover targets become black dots. These rules are the
+#: difference between a chart and a blob, and both the dashboard and the app
+#: need them, so neither owns them.
+CHART_CSS = """
+.chart { width:100%; height:auto; display:block; min-width:520px; }
+.chart .grid { stroke:var(--rule); stroke-width:1; }
+.chart .area { fill:var(--accent-soft); stroke:none; }
+.chart .line { fill:none; stroke:var(--accent); stroke-width:2;
+               stroke-linejoin:round; stroke-linecap:round; }
+.chart .head { fill:var(--accent); stroke:var(--panel); stroke-width:2; }
+/* Hover targets. They carry a <title> and nothing else, so they must not paint. */
+.chart .hit { fill:transparent; stroke:none; }
+.chart .mark-restart { stroke:var(--fail); stroke-width:1.5; stroke-dasharray:3 3; }
+.chart .mark-ckpt { stroke:var(--ink3); stroke-width:1; stroke-dasharray:1 5; opacity:.45; }
+.chart .ytick { fill:var(--ink3); font-size:11px; text-anchor:end;
+                font-variant-numeric:tabular-nums; }
+.chart .xtick { fill:var(--ink3); font-size:11px; text-anchor:middle;
+                font-variant-numeric:tabular-nums; }
+.chart .xtick.last { text-anchor:end; }
+"""
+
+#: The reveal, for the dashboard only. The app redraws the chart on every poll,
+#: so an entry animation there would restart a few times a second.
+CHART_ANIMATION = """
+.chart .line { stroke-dasharray:4000; stroke-dashoffset:4000;
+               animation:draw 1.4s ease-out forwards; }
+@keyframes draw { to { stroke-dashoffset:0; } }
+.chart .head { animation:pop .3s steps(3) 1.3s both, pulse 2.2s ease-in-out 1.6s infinite; }
+@keyframes pop { from { r:0; } to { r:4; } }
+@keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:.35; } }
+.chart .mark-ckpt { opacity:0; animation:fadein .4s ease-out 1.2s forwards; }
+@keyframes fadein { to { opacity:.45; } }
+"""
+
+
+def _tick(v: float) -> str:
+    """A y-axis label a person can read at a glance.
+
+    `%.4g` turns a loss of 0.051174... into "0.05117", which is four digits of
+    noise on an axis whose job is to say roughly where you are.
+    """
+    if v == 0:
+        return "0"
+    a = abs(v)
+    if a >= 1000 or a < 0.001:
+        return f"{v:.1e}"
+    if a >= 100:
+        return f"{v:.0f}"
+    if a >= 10:
+        return f"{v:.1f}"
+    if a >= 1:
+        return f"{v:.2f}"
+    return f"{v:.3f}"
 
 
 def _chart(points: list[tuple[int, float]], events: Optional[list[tuple[int, str]]] = None) -> str:
@@ -121,10 +179,11 @@ def _chart(points: list[tuple[int, float]], events: Optional[list[tuple[int, str
         y = (10 ** t) if log_y else t
         yy = PAD_T + (t1 - t) / span_t * ih
         grid.append(f'<line x1="{PAD_L}" y1="{yy:.1f}" x2="{CHART_W - PAD_R}" y2="{yy:.1f}" class="grid"/>')
-        labels.append(f'<text x="{PAD_L - 8}" y="{yy + 4:.1f}" class="ytick">{y:.4g}</text>')
+        labels.append(f'<text x="{PAD_L - 8}" y="{yy + 4:.1f}" class="ytick">{_tick(y)}</text>')
     for i in range(5):
         x = x0 + span_x * i / 4
-        labels.append(f'<text x="{px(x):.1f}" y="{CHART_H - 8}" class="xtick">{int(x):,}</text>')
+        cls = "xtick last" if i == 4 else "xtick"
+        labels.append(f'<text x="{px(x):.1f}" y="{CHART_H - 8}" class="{cls}">{int(x):,}</text>')
 
     marks = []
     for step, kind in (events or []):
@@ -467,22 +526,7 @@ h3.chart-h {{ font-size:14px; text-transform:none; letter-spacing:0; color:var(-
 @keyframes fill {{ from {{ transform:scaleX(0); transform-origin:left; }} }}
 .panel {{ background:var(--panel); border:1px solid var(--rule); border-radius:6px; padding:14px; margin-top:10px;
          overflow-x:auto; }}
-.chart {{ width:100%; height:auto; display:block; min-width:520px; }}
-.chart .grid {{ stroke:var(--rule); stroke-width:1; }}
-.chart .line {{ fill:none; stroke:var(--accent); stroke-width:2; stroke-linejoin:round;
-                stroke-dasharray:4000; stroke-dashoffset:4000; animation:draw 1.4s ease-out forwards; }}
-@keyframes draw {{ to {{ stroke-dashoffset:0; }} }}
-.chart .area {{ fill:var(--accent-soft); stroke:none; }}
-.chart .head {{ fill:var(--accent); animation:pop .3s steps(3) 1.3s both, pulse 2.2s ease-in-out 1.6s infinite; }}
-@keyframes pop {{ from {{ r:0; }} to {{ r:4; }} }}
-@keyframes pulse {{ 0%,100% {{ opacity:1; }} 50% {{ opacity:.35; }} }}
-.chart .hit {{ fill:transparent; }}
-.chart .mark-restart {{ stroke:var(--fail); stroke-width:1.5; stroke-dasharray:3 3; }}
-.chart .mark-ckpt {{ stroke:var(--ink3); stroke-width:1; stroke-dasharray:1 5;
-                     opacity:0; animation:fadein .4s ease-out 1.2s forwards; }}
-@keyframes fadein {{ to {{ opacity:.6; }} }}
-.chart .ytick {{ fill:var(--ink3); font-size:11px; text-anchor:end; font-variant-numeric:tabular-nums; }}
-.chart .xtick {{ fill:var(--ink3); font-size:11px; text-anchor:middle; font-variant-numeric:tabular-nums; }}
+{CHART_CSS}{CHART_ANIMATION}
 table.checks {{ width:100%; border-collapse:collapse; font-size:13px; }}
 table.checks td, table.checks th {{ padding:5px 8px; border-bottom:1px solid var(--rule);
   vertical-align:top; text-align:left; }}

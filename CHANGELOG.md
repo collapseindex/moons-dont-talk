@@ -1,5 +1,24 @@
 # Changelog
 
+### v0.18.0 (2026-09-08)
+
+- **Fixed: the loss chart had no styling in the app.** Its rules lived inside
+  the dashboard's own stylesheet and the run page never included them, so the
+  browser drew the SVG in defaults. Default SVG fill is black, which made the
+  min/max band a black blob, the line a black fill rather than a line, and the
+  forty invisible hover targets forty black dots. `CHART_CSS` is one definition
+  now, used by the dashboard and the app, so the picture during the run and the
+  picture in the receipt cannot style differently.
+- The chart's reveal animation stays with the dashboard, which is opened once.
+  The run page redraws the chart on every poll and would have replayed it a few
+  times a second.
+- Y-axis labels lost four significant figures of noise: `0.05117` reads
+  `0.051`. The last x label is anchored to the end of the axis instead of being
+  centred on it and clipped in half, and the right padding grew to fit it.
+- **A finished run swaps Start for Review.** "Start the run" sat there enabled
+  next to a separate "Review the run" button, and starting is how you throw
+  away what just happened. Starting another run brings the button back.
+
 ### v0.17.0 (2026-09-08)
 
 - **Removed the row editor.** It only ever reached the preview, so on a 41,669
