@@ -10,7 +10,7 @@ if the process dies, stopping at the budget you declared, and issuing a
 receipt for what actually happened.
 """
 
-__version__ = "0.19.0"
+__version__ = "0.20.0"
 ENGINE_NAME = "moons-dont-talk"
 
 from .trainer import Ctx, Trainer  # noqa: E402

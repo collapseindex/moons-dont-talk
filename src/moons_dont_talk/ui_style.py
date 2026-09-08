@@ -668,3 +668,30 @@ APP_CSS += r"""
             text-transform:uppercase; letter-spacing:.05em; }
 .moon-why:empty { display:none; }
 """
+
+APP_CSS += r"""
+/* Numbers side by side. `dl.stats` had no rule at all, so four of them
+   rendered as four stacked blocks down the page. */
+.kpis, .after-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:1px; background:var(--rule); border:1px solid var(--rule); border-radius:12px;
+  overflow:hidden; margin:0 0 22px; }
+.kpi { background:var(--panel); padding:18px 20px; display:flex; flex-direction:column;
+  gap:5px; min-width:0; }
+.kpi-label { font-size:11px; text-transform:uppercase; letter-spacing:.06em;
+  color:var(--ink3); }
+.kpi-value { font-size:26px; font-weight:600; letter-spacing:-.02em; color:var(--ink);
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere; line-height:1.15; }
+.kpi-note { font-size:11.5px; color:var(--ink3); }
+.verdict-line { margin:0 0 26px; font-size:13.5px; }
+@media (max-width:820px) { .kpis, .after-metrics { grid-template-columns:1fr 1fr; } }
+"""
+
+APP_CSS += r"""
+/* What a run was for, and whether it did anything. */
+.tag { display:inline-block; margin-left:8px; padding:2px 8px; border-radius:999px;
+  border:1px solid var(--rule); font-size:10.5px; text-transform:uppercase;
+  letter-spacing:.05em; color:var(--ink2); vertical-align:middle; }
+.tag-none { border-color:var(--warn); color:var(--warn); }
+.row-note { display:block; margin-top:3px; font-size:12px; color:var(--ink3);
+  white-space:normal; max-width:46ch; }
+"""

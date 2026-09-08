@@ -1,5 +1,26 @@
 # Changelog
 
+### v0.20.0 (2026-09-08)
+
+- **Fixed: a re-run that trained nothing looked exactly like one that did.** A
+  run whose checkpoint is already at the target launches no trainer and produces
+  no weights. It reported `400 / 400` with a PASS verdict, in a table beside the
+  run that did the work, and the only difference was an em dash in the loss
+  column. Two of the three runs in the first real workspace were this. They are
+  tagged **trained nothing** now, their outcome says so instead of quoting a
+  wall time of 0.00 h, and the Runs number says how many of them there were.
+- **Fixed: the KPI strip had no CSS**, so four numbers rendered as four stacked
+  blocks down the page. One `.kpis` grid, used by both Models and the run
+  outcome.
+- The run page stops repeating itself: the outcome no longer opens with a second
+  hero saying `400 / 400` under a moon already saying `400 / 400`. The numbers
+  sit directly under the moon card.
+- Wall time reads in a unit that has digits in it: `0.00 h` for a two-minute run
+  is a number that stopped carrying information.
+- Added `lineage.purpose` and `lineage.note`, for the agent to say what a run
+  was for and why. Free text, declared like the rest of lineage, shown beside
+  the run in Models.
+
 ### v0.19.0 (2026-09-08)
 
 The app collapses to the two things a browser is for.

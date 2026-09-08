@@ -734,6 +734,35 @@ def page_run(s: Session) -> str:
                   + "<script>" + TRAINING_SCRIPT + "</script>", s)
 
 
+def _kpi(label: str, value: str, note: str = "") -> str:
+    """One number with its name. Four of these in a row is the KPI strip."""
+    return (f'<div class="kpi"><span class="kpi-label">{html.escape(label)}</span>'
+            f'<span class="kpi-value">{html.escape(value)}</span>'
+            + (f'<span class="kpi-note">{html.escape(note)}</span>' if note else "")
+            + "</div>")
+
+
+def _duration(seconds: float) -> str:
+    """A wall time in a unit that has digits in it.
+
+    "0.00 h" is what a two-minute run reads as, which is a number that has
+    stopped carrying information.
+    """
+    if seconds >= 3600:
+        return f"{seconds / 3600:.2f} h"
+    if seconds >= 60:
+        return f"{seconds / 60:.1f} min"
+    return f"{seconds:.1f} s"
+
+
+def _per_step(seconds: float) -> str:
+    if seconds >= 1:
+        return f"{seconds:.2f} s"
+    if seconds >= 1e-3:
+        return f"{seconds * 1000:.0f} ms"
+    return f"{seconds * 1e6:,.0f} us"
+
+
 def run_outcome(s: Session) -> str:
     """What the finished run produced, under the live view that produced it.
 
@@ -758,19 +787,20 @@ def run_outcome(s: Session) -> str:
     )
 
     # what it cost, as three numbers rather than a sentence
-    hours = summ["wall_s"] / 3600
-    per_step = (summ["wall_s"] / summ["steps_reached"]) if summ["steps_reached"] else 0.0
+    # A run that launched nothing has no per-step time and no cost, and saying
+    # "0.00 h" for it is a number pretending to be a measurement.
+    trained = bool(r.attempts)
+    wall = summ["wall_s"]
+    per_step = (wall / summ["steps_reached"]) if (trained and summ["steps_reached"]) else 0.0
     cost = summ.get("cost_usd")
     econ = "".join([
-        f'<div><label>Wall time</label><div class="big" style="font-size:22px">{hours:.2f} h</div></div>',
-        f'<div><label>Per step</label><div class="big" style="font-size:22px">{per_step:.2f} s</div></div>',
-        (f'<div><label>Cost</label><div class="big" style="font-size:22px">${cost:,.2f}</div></div>'
-         if cost is not None else
-         '<div><label>Cost</label><div class="big" style="font-size:22px">NOT ESTIMATED</div>'
-         '<span class="note">no economics.gpu_hourly_usd was given</span></div>'),
-        f'<div><label>Attempts</label><div class="big" style="font-size:22px">{len(r.attempts)}</div>'
-        + (f'<span class="note">{len(r.attempts) - 1} restart(s)</span>' if len(r.attempts) > 1 else "")
-        + "</div>",
+        _kpi("Wall time", _duration(wall) if trained else "none"),
+        _kpi("Per step", _per_step(per_step) if trained else "—"),
+        (_kpi("Cost", f"${cost:,.2f}") if cost is not None else
+         _kpi("Cost", "not estimated", "no economics.gpu_hourly_usd was given")),
+        _kpi("Attempts", str(len(r.attempts)),
+             f"{len(r.attempts) - 1} restart(s)" if len(r.attempts) > 1 else
+             "nothing was launched" if not trained else ""),
     ])
 
     # checkpoints, read off the disk
@@ -798,13 +828,21 @@ def run_outcome(s: Session) -> str:
             f"and mdt will skip it.</p></div>"
         )
 
-    verdict_line = (
-        f'<b class="FAIL">{len(failed)} check(s) failed.</b> The run is on the record either way.'
-        if failed else
-        f'<b class="WARN">{len(warned)} warning(s).</b> Read them before trusting the result.'
-        if warned else
-        '<b class="PASS">Everything passed.</b> Which is a statement about the run, not the model.'
-    )
+    if not r.attempts:
+        verdict_line = (
+            '<b class="WARN">Nothing was trained.</b> The checkpoint was already at the '
+            'target step, so this launched no trainer and produced no new weights. '
+            'Raise <span class="mono">train.max_steps</span> or clear the checkpoint '
+            'directory to train further.'
+        )
+    else:
+        verdict_line = (
+            f'<b class="FAIL">{len(failed)} check(s) failed.</b> The run is on the record either way.'
+            if failed else
+            f'<b class="WARN">{len(warned)} warning(s).</b> Read them before trusting the result.'
+            if warned else
+            '<b class="PASS">Everything passed.</b> Which is a statement about the run, not the model.'
+        )
 
     dash = ('<a href="/dashboard" target="_blank"><button>Open the dashboard</button></a>'
             if r.dashboard_path else "")
@@ -815,13 +853,10 @@ def run_outcome(s: Session) -> str:
         "This run predates the timeline, so its decisions were only ever logged.",
     )
 
-    inner = scene_card("after", "Every run leaves a receipt.", "Inspect the outcome. Keep the evidence.") + f"""<div class="hero">{stars(9, 30)}{moon_svg(
-        (summ["steps_reached"] / summ["target_steps"]) if summ.get("target_steps") else 1.0, False)}
-  <div><div class="big">{summ["steps_reached"]:,}{f' / {summ["target_steps"]:,}' if summ.get("target_steps") else ""}
-    <span style="font-size:14px;color:var(--ink3)">steps</span></div>
-    <p class="note">{verdict_line}</p></div></div>
-
-<h2>The run in numbers</h2><div class="after-metrics">{econ}</div>
+    # No second hero. The moon at the top of this page already says how many
+    # steps of how many, and repeating it is the page arguing with itself.
+    inner = f"""<div class="after-metrics">{econ}</div>
+<p class="note verdict-line">{verdict_line}</p>
 
 <h2>Your receipt</h2>
 <div class="panel receipt-panel">
@@ -943,10 +978,18 @@ def _model_row(m: Any, cols: list[str]) -> str:
         steps += f' <span class="note">/ {m.target_steps:,}</span>'
     named = (f'<b>{html.escape(m.version)}</b> <span class="note">{html.escape(m.label)}</span>'
              if m.version else f"<b>{html.escape(m.label)}</b>")
+    tags = ""
+    if m.purpose:
+        tags += f'<span class="tag">{html.escape(m.purpose)}</span>'
+    if not m.trained:
+        tags += ('<span class="tag tag-none" title="the checkpoint was already at the '
+                 'target step, so no trainer was launched">trained nothing</span>')
+    if m.note:
+        tags += f'<span class="row-note">{html.escape(m.note)}</span>'
     return (
         f'<tr data-go="/models/{html.escape(m.receipt_id)}" class="click">'
         f'<td>{moon_svg(m.progress, False, "moon-xs")}</td>'
-        f'<td>{named}<br>'
+        f'<td>{named}{tags}<br>'
         f'<span class="note mono">{html.escape(m.receipt_id)}</span></td>'
         f'<td>{html.escape(m.when[:16].replace("T", " "))}</td>'
         f"<td>{steps}</td>"
@@ -963,20 +1006,21 @@ def _model_row(m: Any, cols: list[str]) -> str:
 
 def _models_body(models: list[Any], cols: list[str], head: str, rows: list[str]) -> str:
     total_cost = sum(m.cost_usd or 0 for m in models)
-    total_hours = sum(m.wall_s for m in models) / 3600
     kept = sum(1 for m in models if m.weights_exist)
+    trained = sum(1 for m in models if (m.steps or 0) > 0 and m.last_loss is not None)
     stats = (
-        f'<div><label>Runs</label><div class="big" style="font-size:24px">{len(models)}</div></div>'
-        f'<div><label>Weights still here</label><div class="big" style="font-size:24px">{kept}</div></div>'
-        f'<div><label>GPU time</label><div class="big" style="font-size:24px">{total_hours:.1f} h</div></div>'
-        f'<div><label>Spent</label><div class="big" style="font-size:24px">${total_cost:,.2f}</div></div>'
+        _kpi("Runs", f"{len(models)}",
+             f"{len(models) - trained} trained nothing" if trained < len(models) else "")
+        + _kpi("Weights still here", f"{kept}")
+        + _kpi("GPU time", _duration(sum(m.wall_s for m in models)))
+        + _kpi("Spent", f"${total_cost:,.2f}")
     )
 
     body = f"""<h1>Models</h1>
 <p class="lede">Everything trained in this directory, read back off the receipts. There is no
 separate database: a receipt already records the data, config, code and environment behind a
 run, so this cannot drift from what happened.</p>
-<dl class="stats">{stats}</dl>
+<div class="kpis">{stats}</div>
 <div class="panel" style="margin-top:14px">
 <table class="models"><thead><tr>
   <th></th><th>what</th><th>when</th><th>steps</th><th>final loss</th>{head}
@@ -1178,6 +1222,13 @@ def page_model(s: Session, receipt_id: str) -> str:
         "engine": f"moons-dont-talk {m.engine_version}",
         "receipt": m.receipt_id,
     }
+    if m.purpose:
+        facts["purpose"] = m.purpose
+    if m.note:
+        facts["note"] = m.note
+    if not m.trained:
+        facts["trained"] = ("nothing: the checkpoint was already at the target step, "
+                            "so no trainer was launched")
     fact_rows = "".join(
         f'<tr><td class="k">{html.escape(k)}</td><td>{html.escape(str(v))}</td></tr>'
         for k, v in facts.items())

@@ -64,6 +64,8 @@ def build_receipt(
             "parent": cfg.lineage.parent or None,
             "family": cfg.lineage.family or None,
             "version": cfg.lineage.version or None,
+            "purpose": cfg.lineage.purpose or None,
+            "note": cfg.lineage.note or None,
         },
         # What the training data was, in the terms a person compares runs in.
         # The fingerprint below proves identity; this describes it.

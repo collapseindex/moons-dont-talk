@@ -23,7 +23,8 @@ TESTS_DIR = Path(__file__).resolve().parent
 
 
 def write_config(root: Path, **over) -> Path:
-    lineage = {k: over.pop(k) for k in ("family", "version", "parent") if k in over}
+    lineage = dict(over.pop("lineage", {}))
+    lineage.update({k: over.pop(k) for k in ("family", "version", "parent") if k in over})
     cfg = {
         "version": 1,
         "train": {
@@ -310,3 +311,46 @@ def test_a_diff_against_a_receipt_that_is_not_here_is_an_answer(workspace):
 
     assert "Not found" in page and "nope" in page
     assert "Traceback" not in page
+
+
+def test_a_run_says_what_it_was_for(workspace):
+    """The agent sets the job up, so it is the one that knows why."""
+    make_data(workspace, "train.jsonl", 40)
+    r = train(workspace, output_dir="runs/a",
+              lineage={"purpose": "probe", "note": "checking the batch size fits"})
+
+    lineage = r.receipt["lineage"]
+    assert lineage["purpose"] == "probe"
+    assert lineage["note"] == "checking the batch size fits"
+
+    m = registry.scan(workspace)[0]
+    assert m.purpose == "probe" and m.note == "checking the batch size fits"
+
+    page = ui.page_models(ui.Session(work_dir=workspace))
+    assert "probe" in page and "checking the batch size fits" in page
+
+
+def test_a_rerun_that_trains_nothing_is_not_shown_as_one_that_did(workspace):
+    """The failure this whole tool exists to prevent, found in its own app.
+
+    A re-run whose checkpoint is already at the target launches no trainer and
+    produces no weights. It reported 400 / 400 with a PASS verdict, in a table
+    next to the run that did the work, and the only difference was an em dash
+    in the loss column.
+    """
+    make_data(workspace, "train.jsonl", 40)
+    first = train(workspace, max_steps=10, output_dir="runs/a")
+    again = train(workspace, max_steps=10, output_dir="runs/a")
+
+    assert first.attempts and not again.attempts, "the second one launched nothing"
+
+    models = {m.receipt_id: m for m in registry.scan(workspace)}
+    did = models[first.receipt["receipt_id"]]
+    did_not = models[again.receipt["receipt_id"]]
+
+    assert did.trained is True
+    assert did_not.trained is False
+    assert did_not.steps == did.steps, "and it still claims the same step count"
+
+    page = ui.page_models(ui.Session(work_dir=workspace))
+    assert page.count("trained nothing") >= 1, "so the table has to say which is which"

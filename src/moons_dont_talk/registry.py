@@ -68,7 +68,21 @@ class Model:
     parent: Optional[str] = None
     family: Optional[str] = None
     version: Optional[str] = None
+    #: What the run was for: "probe", "validation", "smoke", "real". Not to be
+    #: confused with `kind` above, which is what the receipt is (run or gate).
+    purpose: Optional[str] = None
+    note: Optional[str] = None
     dataset_snapshot: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def trained(self) -> bool:
+        """Whether this run actually trained anything.
+
+        A re-run that finds the checkpoint already at the target step launches
+        no trainer and produces no weights. It is a real run and it belongs on
+        the record, but reporting it the same way as the one that did the work
+        is the failure this tool exists to prevent."""
+        return bool(self.steps) and self.last_loss is not None
 
     @property
     def label(self) -> str:
@@ -190,6 +204,8 @@ def read(receipt_path: Path) -> Optional[Model]:
         parent=(body.get("lineage") or {}).get("parent"),
         family=(body.get("lineage") or {}).get("family"),
         version=(body.get("lineage") or {}).get("version"),
+        purpose=(body.get("lineage") or {}).get("purpose"),
+        note=(body.get("lineage") or {}).get("note"),
         dataset_snapshot=body.get("dataset_snapshot") or {},
     )
 

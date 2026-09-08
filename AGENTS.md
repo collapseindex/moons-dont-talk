@@ -91,8 +91,15 @@ economics:
 lineage:
   family: card                  # every version of one model shares this
   version: r3
+  purpose: probe                # probe | validation | smoke | real | anything
+  note: "checking the batch fits before the long one"
   parent: mdt_a1b2c3            # the receipt id this run descends from
 ```
+
+`purpose` and `note` are yours to fill in and nobody else's: you are the one who
+knows whether this is a smoke test or the run that matters. They land on the
+receipt and show up beside the run in Models, which is where somebody reads them
+three weeks later.
 
 Three of these are worth getting right because they are wrong twice over:
 

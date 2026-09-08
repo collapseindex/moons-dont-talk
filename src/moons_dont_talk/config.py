@@ -180,6 +180,12 @@ class LineageSpec:
     family: Optional[str] = None
     #: What this particular version is called, e.g. "v3" or "r3".
     version: Optional[str] = None
+    #: What the run is for: "probe", "validation", "smoke", "real", anything.
+    #: Free text on purpose. mdt does not have a taxonomy of why people train,
+    #: and a fixed list would be one more thing to argue with than to fill in.
+    purpose: Optional[str] = None
+    #: One line of why, from whoever set the run up.
+    note: Optional[str] = None
 
 
 @dataclass
@@ -385,6 +391,8 @@ probe:                    # measuring the job on the machine, in the full gate o
 lineage:                  # where this run sits in the history of a model
   family: ""              # a name shared by every version, e.g. "brainrot"
   version: ""             # what this one is called, e.g. "v3"
+  purpose: ""             # probe | validation | smoke | real | anything you like
+  note: ""                # one line of why, for whoever reads this later
   parent: ""              # the receipt id this run descends from; empty means a root
 
 data:
