@@ -11,6 +11,7 @@ things a parser would have caught in that specific case.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -226,3 +227,43 @@ def test_no_page_repeats_a_dom_id(work):
         seen = Ids(page).seen
         repeated = sorted({i for i in seen if seen.count(i) > 1})
         assert not repeated, f"{name} repeats: {repeated}"
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_a_pages_scripts_all_run_together_in_one_scope(work):
+    """Separate <script> blocks share one script scope.
+
+    `node --check` parses each block alone, so it passes two blocks that both
+    declare `esc` and cannot coexist. The browser refuses the second one and
+    skips it whole: on Plan that killed the drop box, drag and drop, the file
+    picker, the Hugging Face pane, the row editor and the battery, on a page
+    that still returned 200 with every test green.
+
+    This runs them the way a browser does, in order, in one context.
+    """
+    program = r"""
+const vm = require('node:vm');
+const scripts = JSON.parse(process.argv[1]);
+const el = () => new Proxy({dataset:{}, style:{}, classList:{add(){}, remove(){}},
+  addEventListener(){}, querySelectorAll:()=>[], querySelector:()=>null,
+  appendChild(){}, click(){}, focus(){}},
+  {get:(t,k)=> k in t ? t[k] : '', set:(t,k,v)=>(t[k]=v,true)});
+const context = vm.createContext({
+  document:{body:el(), documentElement:el(), getElementById:()=>el(),
+    querySelectorAll:()=>[], querySelector:()=>null, addEventListener(){},
+    createElement:()=>el()},
+  fetch:async()=>({ok:true, json:async()=>({})}),
+  setTimeout(){}, clearTimeout(){}, setInterval(){}, clearInterval(){},
+  localStorage:{getItem:()=>null, setItem(){}}, console});
+context.window = context;
+const failures = [];
+scripts.forEach((source, i) => {
+  try { vm.runInContext(source, context); }
+  catch (e) { failures.push(`script ${i}: ${e.constructor.name}: ${e.message}`); }
+});
+if (failures.length) { console.error(failures.join('\n')); process.exitCode = 1; }
+"""
+    for name, page in pages(work).items():
+        result = subprocess.run([NODE, "-e", program, json.dumps(scripts(page))],
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, f"{name}:\n{result.stderr}"

@@ -216,7 +216,7 @@ APP_CSS += r"""
   border-radius:14px; background:var(--panel); }
 /* Four squares: Data, Model, Training, Machine. Only the advanced block
    spans, because it is a drawer rather than one of the four. */
-.setup-advanced { grid-column:1 / -1; }
+.setup-advanced { grid-column:1 / -1; margin-top:20px; }
 .setup-grid > .setup-section { display:flex; flex-direction:column; }
 .setup-heading { display:flex; align-items:center; gap:14px; margin-bottom:24px; }
 .setup-icon { display:grid; place-items:center; width:42px; height:42px; flex:none;

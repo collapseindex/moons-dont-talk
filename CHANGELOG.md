@@ -8,7 +8,8 @@ Data and Plan become one category, and the app grows a Guide and a footer.
   together as one job when an agent brings them, and the record model already
   made a dataset snapshot part of a run rather than a sibling of one. Four
   categories now: Plan, Preflight, Run, Result.
-- Plan is a 2x2 grid: **Data**, **Model**, **Training**, **Machine**. The budget
+- Plan is a 2x2 grid: **Data**, **Model**, **Training**, **Machine**, with the
+  advanced drawer set off below it. The budget
   folds into Machine, which already held the rate, because the box and what it
   costs are one thought and the limits are what you do about it. The output
   folder moves to Training. Advanced settings stay in a drawer under the grid.
@@ -24,6 +25,15 @@ Data and Plan become one category, and the app grows a Guide and a footer.
   opening in a dialog. The privacy notice names the single outbound request the
   app can make and says there is no telemetry; a test asserts both that the
   notice names it and that no page carries an outbound reference.
+- **Fixed:** the dataset script and the plan's save script both declared `esc`.
+  Separate `<script>` blocks share one script scope, so the browser refused to
+  parse the second and skipped it whole: the drop box, drag and drop, the file
+  picker, the Hugging Face pane, the row editor and the battery all stopped
+  existing, on a page that still returned 200 with every test green. Page
+  scripts are scoped now and reach outside only through the `window.x` handlers
+  the dispatcher calls. A test runs every script of every page in one context,
+  the way a browser does; `node --check` had been parsing each block alone,
+  which is why it passed two that cannot coexist.
 - **Fixed:** the Output folder field was `id="out"` and so was the dataset's
   output area. Putting them on one page made two elements share an id, so
   `getElementById('out')` would have written the dataset preview, its checks and

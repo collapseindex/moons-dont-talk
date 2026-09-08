@@ -268,11 +268,23 @@ zone.addEventListener('drop', (ev) => {
 
 
 def script(battery_html: str, autoload: str) -> str:
-    """The page script, with the two values the server decides."""
+    """The page script, with the two values the server decides.
+
+    Wrapped, because separate `<script>` blocks on one page share one script
+    scope. This one and the plan's save script both wanted the name `esc`, and
+    the browser answered by refusing to parse the second of them and skipping
+    it whole: the drop box, drag and drop, the picker, the Hugging Face pane,
+    the row editor and the battery all stopped existing, on a page that still
+    returned 200. Nothing out here needs a name from in there, so nothing
+    leaves. `tests/test_pages.py` runs every script of every page in one
+    context now, which is the check that would have caught it.
+    """
     return (
-        "const BATTERY = " + _js_string(battery_html) + ";\n"
+        "(() => {\n"
+        + "const BATTERY = " + _js_string(battery_html) + ";\n"
         + SCRIPT
         + (f"\ninspect({_js_string(autoload)});\n" if autoload else "")
+        + "\n})();\n"
     )
 
 
